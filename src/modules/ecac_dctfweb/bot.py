@@ -672,6 +672,7 @@ class DCTFWebBot:
                     "situacao_dctf": "Não encontrada",
                     "data_transmissao": "",
                     "origem": "",
+                    "tem_reinf": "Não",
                     "tem_maed": False,
                     "alerta_prazo": "",
                     "status": "FALHA",
@@ -694,6 +695,7 @@ class DCTFWebBot:
                     res["situacao_dctf"] = sit
                     res["data_transmissao"] = escolhida["data_transmissao"]
                     res["origem"] = escolhida["origem"]
+                    res["tem_reinf"] = "Sim" if "reinf" in (escolhida["origem"] or "").lower() else "Não"
                     res["valor_portal"] = float(saldo_portal)
 
                     prazo_info = avaliar_situacao_prazo_e_maed(

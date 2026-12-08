@@ -197,7 +197,9 @@ def test_dctfweb_bot_processar_lote_travas_e_emissao(tmp_path: Path):
     resultados = bot.processar_lote(empresas, "11/2026", apenas_conferir=False)
     assert len(resultados) == 3
     assert resultados[0]["status"] == "SUCESSO"
+    assert resultados[0]["tem_reinf"] == "Não"
     assert resultados[1]["status"] == "DIVERGENCIA_VALOR"
+    assert resultados[1]["tem_reinf"] == "Sim"
     assert "REINF RET" in resultados[1]["detalhes"]
     assert resultados[2]["status"] == "PENDENTE_TRANSMISSAO"
     # Só baixou DARF para a empresa que bateu e estava Ativa
