@@ -91,6 +91,55 @@ class DCTFWebBot:
         logger.error("Tempo esgotado aguardando resolução manual do Captcha.aspx na DCTFWeb.")
         return False
 
+    @staticmethod
+    def aguardar_login_sem_cdp(
+        evento_parar: Optional[threading.Event] = None,
+        timeout_segundos: int = 180,
+    ) -> bool:
+        """
+        Monitora as abas do Chrome via HTTP (http://localhost:9222/json/list) SEM conectar
+        WebSocket CDP durante o login no Gov.br — evita que o hCaptcha retorne FERL0010000.
+        """
+        import json
+        import urllib.request
+
+        inicio = time.monotonic()
+        avisou_login = False
+        while time.monotonic() - inicio < timeout_segundos:
+            if evento_parar and evento_parar.is_set():
+                return False
+            try:
+                with urllib.request.urlopen("http://localhost:9222/json/list", timeout=2.0) as resp:
+                    abas = json.loads(resp.read().decode("utf-8", errors="ignore"))
+            except Exception:
+                time.sleep(1.0)
+                continue
+
+            urls = [(a.get("url") or "") for a in abas if a.get("type") == "page"]
+            for u in urls:
+                if "Erro/93003" in u:
+                    logger.error(
+                        "e-CAC bloqueou o acesso (Código 93003): limite de sessões simultâneas atingido "
+                        "para este certificado. Clique em 'Sair com Segurança' em outro dispositivo."
+                    )
+                    return False
+                low = u.lower()
+                if "dctfweb.cav.receita.fazenda.gov.br" in low and "captcha.aspx" not in low:
+                    return True
+                if "cav.receita.fazenda.gov.br/ecac" in low and "autenticacao" not in low:
+                    return True
+
+            if not avisou_login:
+                logger.info(
+                    "Chrome aberto no e-CAC sem CDP anexado. Clique em 'Entrar com gov.br', "
+                    "selecione o certificado e conclua o login..."
+                )
+                avisou_login = True
+            time.sleep(1.0)
+
+        logger.error("Timeout aguardando login no e-CAC.")
+        return False
+
     def conectar(self, evento_parar: Optional[threading.Event] = None) -> bool:
         """
         Garante que a sessão autenticada do e-CAC e da DCTFWeb (ListaDctfs.aspx) esteja pronta.

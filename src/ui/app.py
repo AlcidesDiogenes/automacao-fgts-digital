@@ -2282,7 +2282,32 @@ class FGTSDigitalApp(ctk.CTk):
                 logger.warning("Nenhuma empresa válida encontrada na planilha.")
                 return
 
+            import urllib.request
+            from src.core.browser import abrir_chrome_nativo_para_login
             from src.modules.ecac_dctfweb import selectors as sel_ecac
+
+            cdp_ativo = False
+            try:
+                with urllib.request.urlopen("http://localhost:9222/json/version", timeout=1.5):
+                    cdp_ativo = True
+            except Exception:
+                cdp_ativo = False
+
+            if not cdp_ativo:
+                abrir_chrome_nativo_para_login(url=sel_ecac.URL_ECAC_LOGIN)
+
+            self._na_ui(
+                self.lbl_progresso.configure,
+                text="Aguardando login no e-CAC (Gov.br + Certificado) no Chrome...",
+            )
+            if not DCTFWebBot.aguardar_login_sem_cdp(evento_parar=self.evento_parar):
+                self._na_ui(
+                    messagebox.showerror,
+                    "Erro de Login e-CAC",
+                    "Não foi possível concluir o login no e-CAC (verifique erro 93003 ou timeout).",
+                )
+                return
+
             self.browser_manager = BrowserManager(
                 headless=config["headless"],
                 downloads_path=output_dir,
