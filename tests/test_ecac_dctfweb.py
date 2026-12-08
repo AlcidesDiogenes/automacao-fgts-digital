@@ -32,7 +32,31 @@ def test_documentos_equivalentes_cnpj_e_cpf_com_zeros():
     assert documentos_equivalentes("11.222.333/0001-44", "11222333000144") is True
     assert documentos_equivalentes("996.305.913-91", "000.996.305-91") is True
     assert documentos_equivalentes("996.305.913-91", "00099630591391") is True
+    assert documentos_equivalentes("00099630591391", "000.996.305-91") is True
     assert documentos_equivalentes("11.222.333/0001-44", "99.888.777/0001-66") is False
+
+
+def test_parser_tributos_federais_layout_pypdf_crystal_reports():
+    texto = """
+    1/1
+    APURAÇÃO DE TRIBUTOS FEDERAIS
+    CNPJ: 11.222.333/0001-81
+    901 - EMPRESA FICTICIA MODELO LTDAEmpresa:
+    Competência: 11/2026
+    0,00 202,62 6.465,19 0,00 0,00INSS Segurados Folha 6.667,81
+    0,00 0,00 966,52 0,00 13.517,00INSS Empresa e RAT Folha 14.483,52
+    0,00 0,00 0,00 0,00 3.318,81INSS Terceiros Folha 3.318,81
+    0,00 0,00 0,00 0,00 1.070,08IRRF Folha 1.070,08
+    Total saldo à recolher: 17.905,89
+    """
+    item = TributosFederaisParser.parse_texto_pagina(texto)
+    assert item is not None
+    assert item["razao_social"] == "901 - EMPRESA FICTICIA MODELO LTDA"
+    assert item["inss_segurados"] == 0.00
+    assert item["inss_empresa_rat"] == 13517.00
+    assert item["inss_terceiros"] == 3318.81
+    assert item["irrf_folha"] == 1070.08
+    assert item["total_geral"] == 17905.89
 
 
 def test_parser_tributos_federais_pagina_com_inss_e_irrf():

@@ -188,16 +188,26 @@ class DCTFWebBot:
 
         return "ListaDctfs.aspx" in (self.dctf_page.url or "")
 
+    def _aguardar_processamento(self, timeout_ms: int = 25000) -> None:
+        """Aguarda o overlay #ImageProcessamento do UpdatePanel sumir após postback AJAX."""
+        pg = self.dctf_page
+        assert pg is not None
+        time.sleep(1.0)
+        try:
+            pg.locator(sel.OVERLAY_PROCESSAMENTO).wait_for(state="hidden", timeout=timeout_ms)
+        except Exception:
+            pass
+        time.sleep(0.5)
+
     def _garantir_outorgantes_habilitado(self) -> None:
         """Marca o checkbox 'Sou Procurador e desejo visualizar as declarações de meus outorgantes'."""
         pg = self.dctf_page
         assert pg is not None
         chk = pg.locator(sel.CHK_LISTAR_OUTORGANTES)
         if not chk.is_checked():
-            with pg.expect_navigation(wait_until="domcontentloaded", timeout=30000):
-                chk.check()
+            chk.check(no_wait_after=True)
+            self._aguardar_processamento()
             pg.wait_for_selector(sel.DDL_OUTORGANTES, state="attached", timeout=15000)
-            time.sleep(0.8)
 
     def _pesquisar_lote(self, docs_lote: List[str], competencia: str) -> List[Dict[str, Any]]:
         """
@@ -242,9 +252,8 @@ class DCTFWebBot:
                 pg.locator(sel.TXT_DATA_TRANSMISSAO_INICIAL).fill("")
                 pg.locator(sel.TXT_DATA_TRANSMISSAO_FINAL).fill("")
 
-                with pg.expect_navigation(wait_until="domcontentloaded", timeout=35000):
-                    pg.locator(sel.BTN_PESQUISAR).click()
-                time.sleep(1.0)
+                pg.locator(sel.BTN_PESQUISAR).click(no_wait_after=True)
+                self._aguardar_processamento(timeout_ms=25000)
 
                 erro = self._verificar_erros_ecac(pg)
                 if erro and "ERRO_4005" in erro and tentativa == 0:
@@ -275,6 +284,7 @@ class DCTFWebBot:
                     if (tds.length < 10) return null;
                     const c = tds.map(td => td.innerText.trim().replace(/\\s+/g, ' '));
                     const chkGuia = r.querySelector('input[id$="_chkGuiaPagamento"]');
+                    const btnVis = r.querySelector('a[id$="_lbkVisualizarDctf"]');
                     const btnRecibo = r.querySelector('a[id$="_lkbVisualizarRecibo"]');
                     const btnExtrato = r.querySelector('a[id$="_lkbVisualizarExtratoProcessamento"]');
                     const acoes = [...r.querySelectorAll('a, button, input')].map(a => ({
@@ -296,6 +306,7 @@ class DCTFWebBot:
                         saldo_a_pagar: c[9],
                         texto_linha: r.innerText.trim().replace(/\\s+/g, ' '),
                         chk_guia_id: chkGuia ? chkGuia.id : '',
+                        btn_visualizar_id: btnVis ? btnVis.id : '',
                         btn_recibo_id: btnRecibo ? btnRecibo.id : '',
                         btn_extrato_id: btnExtrato ? btnExtrato.id : '',
                         acoes
@@ -349,6 +360,80 @@ class DCTFWebBot:
             pg.locator(f"#{btn_id}").click(no_wait_after=True)
         dl_info.value.save_as(str(destino))
         return destino if destino.exists() else None
+
+    def _cruzar_rubricas_visualizar(
+        self,
+        btn_visualizar_id: str,
+        emp: Dict[str, Any],
+    ) -> str:
+        """
+        Abre o 'Visualizar' (VinculacoesCompleta.aspx) para uma declaração divergente e cruza
+        rubrica por rubrica (Segurados, Patronal/RAT, Terceiros, IRRF Folha vs códigos extras).
+        """
+        if not btn_visualizar_id or self.dctf_page is None:
+            return ""
+        pg = self.dctf_page
+        try:
+            with pg.expect_navigation(wait_until="domcontentloaded", timeout=25000):
+                pg.locator(f"#{btn_visualizar_id}").click()
+            time.sleep(0.8)
+
+            linhas_vinc = pg.evaluate(
+                """() => {
+                    const t = document.querySelector('#cphConteudo_TabelaVinculacoesDARF_GridViewVinculacoes');
+                    if (!t) return [];
+                    return [...t.querySelectorAll(':scope > tbody > tr')].map(r =>
+                        [...r.querySelectorAll(':scope > td')].map(c => c.innerText.trim().replace(/\\s+/g, ' '))
+                    ).filter(c => c.length >= 2);
+                }"""
+            )
+            seg_portal = Decimal("0.00")
+            pat_portal = Decimal("0.00")
+            terc_portal = Decimal("0.00")
+            irrf_portal = Decimal("0.00")
+            extras = []
+            for cols in linhas_vinc:
+                rotulo = (cols[1] if len(cols) > 1 else cols[0]).upper()
+                saldo_txt = cols[-1]
+                val = converter_decimal_br(saldo_txt)
+                if "TOTAL CONTRIBUIÇÃO PREVIDENCIÁRIA SEGURADOS" in rotulo or "TOTAL CONTRIBUICAO PREVIDENCIARIA SEGURADOS" in rotulo:
+                    seg_portal = val
+                elif "TOTAL CONTRIBUIÇÃO PREVIDENCIÁRIA PATRONAL" in rotulo or "TOTAL CONTRIBUICAO PREVIDENCIARIA PATRONAL" in rotulo:
+                    pat_portal = val
+                elif "TOTAL CONTRIBUIÇÃO PARA OUTRAS ENTIDADES" in rotulo or "TOTAL CONTRIBUICAO PARA OUTRAS ENTIDADES" in rotulo:
+                    terc_portal = val
+                elif rotulo.strip() == "TOTAL IRRF":
+                    irrf_portal = val
+                elif re.match(r"^\d{4}-\d{2}\b", rotulo) and not rotulo.startswith("0561-07") and not rotulo.startswith(("1082-", "1099-", "1138-", "1646-", "1170-", "1176-", "1181-", "1184-", "1191-", "1196-", "1200-")):
+                    if val > Decimal("0.00"):
+                        extras.append(f"{rotulo[:45]}=R$ {val:.2f}")
+
+            f_seg = Decimal(str(emp.get("inss_segurados", 0.0) or 0.0)).quantize(Decimal("0.01"))
+            f_pat = Decimal(str(emp.get("inss_empresa_rat", 0.0) or 0.0)).quantize(Decimal("0.01"))
+            f_terc = Decimal(str(emp.get("inss_terceiros", 0.0) or 0.0)).quantize(Decimal("0.01"))
+            f_irrf = Decimal(str(emp.get("irrf_folha", 0.0) or 0.0)).quantize(Decimal("0.01"))
+
+            partes = []
+            for nome, f_v, p_v in (
+                ("Segurados", f_seg, seg_portal),
+                ("Patronal/RAT", f_pat, pat_portal),
+                ("Terceiros", f_terc, terc_portal),
+                ("IRRF", f_irrf, irrf_portal),
+            ):
+                d = p_v - f_v
+                if d != Decimal("0.00"):
+                    partes.append(f"{nome}: Folha R$ {f_v:.2f} vs DCTF R$ {p_v:.2f} ({d:+.2f})")
+            if extras:
+                partes.append("Códigos extras DCTF: " + ", ".join(extras))
+            return " | ".join(partes) if partes else "Totais por grupo conferidos no Visualizar."
+        except Exception as exc:
+            logger.warning(f"Não foi possível detalhar Visualizar: {exc}")
+            return ""
+        finally:
+            try:
+                pg.goto(sel.URL_DCTFWEB_LISTA, wait_until="domcontentloaded", timeout=25000)
+            except Exception:
+                pass
 
     def sair_com_seguranca(self) -> None:
         """Encerra a sessão no e-CAC via 'Sair com Segurança' para liberar o certificado compartilhado."""
@@ -469,13 +554,29 @@ class DCTFWebBot:
                     elif valor_esperado is not None and saldo_portal != valor_esperado:
                         diff = saldo_portal - valor_esperado
                         res["status"] = "DIVERGENCIA_VALOR"
+                        cruzamento = ""
+                        if escolhida.get("btn_visualizar_id"):
+                            cruzamento = self._cruzar_rubricas_visualizar(escolhida["btn_visualizar_id"], emp)
+                        res["cruzamento_detalhado"] = cruzamento
                         res["detalhes"] = (
                             f"Divergência Folha (R$ {valor_esperado:.2f}) vs DCTFWeb (R$ {saldo_portal:.2f}) | "
                             f"Dif: R$ {diff:+.2f} | Origem: {escolhida['origem']}"
+                            + (f" | Cruzamento: {cruzamento}" if cruzamento else "")
+                        )
+                        logger.warning(
+                            f"[DIVERGENCIA] {doc_fmt} ({razao}) -> Folha=R$ {valor_esperado:.2f} "
+                            f"[Seg={emp.get('inss_segurados', 0):.2f}, Pat={emp.get('inss_empresa_rat', 0):.2f}, "
+                            f"Terc={emp.get('inss_terceiros', 0):.2f}, IRRF={emp.get('irrf_folha', 0):.2f}] "
+                            f"vs DCTFWeb=R$ {saldo_portal:.2f} ({escolhida['origem']}) | Dif={diff:+.2f}"
+                            + (f" | {cruzamento}" if cruzamento else "")
                         )
                     elif apenas_conferir:
                         res["status"] = "CONFERIDO_OK"
                         res["detalhes"] = f"Conferido no centavo (R$ {saldo_portal:.2f}). {prazo_info['alerta_texto']}"
+                        logger.info(
+                            f"[CONFERIDO_OK] {doc_fmt} ({razao}) -> R$ {saldo_portal:.2f} | "
+                            f"Sit={sit} | {prazo_info['alerta_texto']}"
+                        )
                     elif saldo_portal <= Decimal("0.00"):
                         res["status"] = "SEM_SALDO_A_PAGAR"
                         res["detalhes"] = f"Declaração Ativa com Saldo a Pagar R$ 0,00. {prazo_info['alerta_texto']}"

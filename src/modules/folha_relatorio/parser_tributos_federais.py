@@ -37,9 +37,8 @@ def formatar_documento(doc: str) -> str:
 def documentos_equivalentes(doc_a: str, doc_b: str) -> bool:
     """
     Compara dois documentos (CNPJ ou CPF).
-    Trata a peculiaridade observada na tabela da DCTFWeb onde CPFs podem aparecer
-    com prefixo '000' (ex.: '000.996.305-91' para '996.305.913-91' — os 6 primeiros dígitos
-    e os 2 últimos coincidem, ou 11 dígitos com zeros à esquerda).
+    Trata CPF preenchido com '000' pelo ExcelManager (14 dígitos) e a peculiaridade
+    da DCTFWeb onde CPFs aparecem como '000.XXX.XXX-YY'.
     """
     a = limpar_documento(doc_a)
     b = limpar_documento(doc_b)
@@ -47,15 +46,18 @@ def documentos_equivalentes(doc_a: str, doc_b: str) -> bool:
         return False
     if a == b:
         return True
-    # Caso clássico de zeros à esquerda
     if a.lstrip("0") == b.lstrip("0") and len(a.lstrip("0")) >= 8:
         return True
-    # Peculiaridade observada em Geral PF na DCTFWeb (000.XXX.XXX-YY vs XXX.XXX.XXZ-YY)
-    if len(a) == 11 and len(b) == 11:
-        if a.startswith("000") and not b.startswith("000"):
-            return a[3:9] == b[0:6] and a[9:] == b[9:]
-        if b.startswith("000") and not a.startswith("000"):
-            return b[3:9] == a[0:6] and b[9:] == a[9:]
+    # Normaliza CPF que foi preenchido para 14 dígitos com '000' à esquerda
+    a_11 = a[3:] if len(a) == 14 and a.startswith("000") else a
+    b_11 = b[3:] if len(b) == 14 and b.startswith("000") else b
+    if a_11 == b_11:
+        return True
+    if len(a_11) == 11 and len(b_11) == 11:
+        if a_11.startswith("000") and not b_11.startswith("000"):
+            return a_11[3:9] == b_11[0:6] and a_11[9:] == b_11[9:]
+        if b_11.startswith("000") and not a_11.startswith("000"):
+            return b_11[3:9] == a_11[0:6] and b_11[9:] == a_11[9:]
     return False
 
 
@@ -103,13 +105,17 @@ class TributosFederaisParser:
         # 2. Razão social / Nome e código
         razao = ""
         for ln in linhas:
-            if ln.lower().startswith("empresa:"):
+            low_ln = ln.lower()
+            if low_ln.startswith("empresa:"):
                 razao = ln.split(":", 1)[1].strip()
+                break
+            if low_ln.endswith("empresa:"):
+                razao = re.sub(r"Empresa:\s*$", "", ln, flags=re.IGNORECASE).strip()
                 break
         if not razao:
             for ln in linhas:
                 if re.match(r"^\d{1,5}\s*-\s*.+", ln):
-                    razao = ln.strip()
+                    razao = re.sub(r"Empresa:\s*$", "", ln, flags=re.IGNORECASE).strip()
                     break
         if not razao:
             razao = f"{tipo_doc} {doc_fmt}"
@@ -144,7 +150,22 @@ class TributosFederaisParser:
             vals = _RE_MOEDA.findall(ln)
             if not vals:
                 continue
-            saldo_linha = converter_decimal_br(vals[-1])
+            if "total saldo" in low and "recolher" in low:
+                total_saldo_recolher = converter_decimal_br(vals[-1])
+                continue
+
+            # No pypdf (Domínio/Crystal Reports), os valores à esquerda do rótulo trazem
+            # [..., Retenções, Saldo a recolher] e o valor à direita é o Valor bruto.
+            saldo_linha: Optional[Decimal] = None
+            for chave in ("inss segurados", "inss empresa", "inss terceiros", "irrf folha"):
+                idx_chave = low.find(chave)
+                if idx_chave != -1:
+                    vals_antes = _RE_MOEDA.findall(ln[:idx_chave])
+                    saldo_linha = converter_decimal_br(vals_antes[-1] if vals_antes else vals[-1])
+                    break
+            if saldo_linha is None:
+                continue
+
             if "inss segurados" in low:
                 inss_segurados += saldo_linha
             elif "inss empresa" in low:
@@ -153,8 +174,6 @@ class TributosFederaisParser:
                 inss_terceiros += saldo_linha
             elif "irrf folha" in low:
                 irrf_folha += saldo_linha
-            elif "total saldo" in low and "recolher" in low:
-                total_saldo_recolher = saldo_linha
 
         inss_total = (inss_segurados + inss_empresa_rat + inss_terceiros).quantize(Decimal("0.01"))
         soma_calculada = (inss_total + irrf_folha).quantize(Decimal("0.01"))

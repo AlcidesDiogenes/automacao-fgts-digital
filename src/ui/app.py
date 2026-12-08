@@ -1738,6 +1738,11 @@ class FGTSDigitalApp(ctk.CTk):
                 "outros_encargos": outros,
                 "total_fgts": tot_fgts,
                 "total_geral": tot_geral,
+                "inss_segurados": w["emp_original"].get("inss_segurados", 0.0),
+                "inss_empresa_rat": w["emp_original"].get("inss_empresa_rat", 0.0),
+                "inss_terceiros": w["emp_original"].get("inss_terceiros", 0.0),
+                "irrf_folha": w["emp_original"].get("irrf_folha", 0.0),
+                "origem_relatorio": w["emp_original"].get("origem_relatorio", ""),
                 "funcionarios_rescisorios": w["emp_original"].get("funcionarios_rescisorios", [])
             })
         return resultado
@@ -1761,13 +1766,19 @@ class FGTSDigitalApp(ctk.CTk):
         
         dados = []
         for e in selecionadas:
-            dados.append({
+            item_xls = {
                 "CNPJ": e["documento_limpo"],
                 "Razao_Social": e["razao_social"],
                 "Competencia": e["competencia"],
                 "Status": "Pendente",
                 "FGTS_Esperado": e["total_fgts"]
-            })
+            }
+            if e.get("origem_relatorio") == "tributos_federais":
+                item_xls["INSS_Segurados"] = e.get("inss_segurados", 0.0)
+                item_xls["INSS_Empresa_RAT"] = e.get("inss_empresa_rat", 0.0)
+                item_xls["INSS_Terceiros"] = e.get("inss_terceiros", 0.0)
+                item_xls["IRRF_Folha"] = e.get("irrf_folha", 0.0)
+            dados.append(item_xls)
 
         df = pd.DataFrame(dados)
         df.to_excel(excel_path, index=False)

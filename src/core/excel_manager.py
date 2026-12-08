@@ -79,6 +79,14 @@ class ExcelManager:
                 col_map[col] = "competencia"
             elif any(k in norm for k in ["fgts_esperado", "total_fgts", "valor_folha", "fgts_folha", "valor_esperado", "total fgts"]):
                 col_map[col] = "fgts_esperado"
+            elif norm == "inss_segurados":
+                col_map[col] = "inss_segurados"
+            elif norm == "inss_empresa_rat":
+                col_map[col] = "inss_empresa_rat"
+            elif norm == "inss_terceiros":
+                col_map[col] = "inss_terceiros"
+            elif norm == "irrf_folha":
+                col_map[col] = "irrf_folha"
 
         df = df.rename(columns=col_map)
 
@@ -136,6 +144,10 @@ class ExcelManager:
                 "razao_social": razao,
                 "competencia": comp,
                 "fgts_esperado": fgts_esperado,
+                "inss_segurados": float(row.get("inss_segurados", 0.0) or 0.0) if str(row.get("inss_segurados", "")).lower() != "nan" else 0.0,
+                "inss_empresa_rat": float(row.get("inss_empresa_rat", 0.0) or 0.0) if str(row.get("inss_empresa_rat", "")).lower() != "nan" else 0.0,
+                "inss_terceiros": float(row.get("inss_terceiros", 0.0) or 0.0) if str(row.get("inss_terceiros", "")).lower() != "nan" else 0.0,
+                "irrf_folha": float(row.get("irrf_folha", 0.0) or 0.0) if str(row.get("irrf_folha", "")).lower() != "nan" else 0.0,
                 "valido": validar_cnpj(cnpj_limpo)
             })
 
