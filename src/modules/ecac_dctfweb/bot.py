@@ -1,0 +1,483 @@
+"""
+Robô de Automação do e-CAC / DCTFWeb (INSS e Tributos Federais).
+Usa Chrome nativo via CDP (porta 9222), consulta unificada de outorgantes em lotes de até 10
+empresas (evitando paginação e erro 4005), conferência decimal exata contra o relatório da folha,
+verificação de transmissão/prazo/MAED e emissão segura de DARF e Recibo.
+"""
+
+import re
+import threading
+import time
+from decimal import Decimal
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional
+
+from playwright.sync_api import Page
+
+from src.modules.ecac_dctfweb import selectors as sel
+from src.modules.ecac_dctfweb.regras_prazo import (
+    avaliar_situacao_prazo_e_maed,
+    periodo_mes_para_filtro,
+)
+from src.modules.fgts_digital.parser import sanitizar_nome_arquivo
+from src.modules.folha_relatorio.parser_tributos_federais import (
+    converter_decimal_br,
+    documentos_equivalentes,
+    formatar_documento,
+    limpar_documento,
+)
+from src.utils.logger import logger
+
+
+class DCTFWebBot:
+    """Robô para conferência e emissão de DARF Previdenciário (INSS) na DCTFWeb via e-CAC."""
+
+    TAMANHO_LOTE_OUTORGANTES = 10
+
+    def __init__(self, page: Page, output_base_dir: Path):
+        self.page = page
+        self.output_base_dir = Path(output_base_dir)
+        self.ecac_page: Optional[Page] = None
+        self.dctf_page: Optional[Page] = None
+
+    def _localizar_paginas(self) -> None:
+        """Identifica abas abertas do e-CAC e da DCTFWeb no mesmo contexto do navegador."""
+        context = self.page.context
+        self.ecac_page = None
+        self.dctf_page = None
+        for pg in context.pages:
+            url = (pg.url or "").lower()
+            if "dctfweb.cav.receita.fazenda.gov.br" in url:
+                self.dctf_page = pg
+            elif "cav.receita.fazenda.gov.br" in url:
+                self.ecac_page = pg
+
+    def _verificar_erros_ecac(self, pg: Page) -> Optional[str]:
+        """Detecta erros conhecidos do e-CAC (93003 sessão simultânea, 4005 banco)."""
+        url = pg.url or ""
+        if "Erro/93003" in url:
+            return (
+                "e-CAC bloqueou o acesso (Código 93003): limite de sessões simultâneas atingido "
+                "para este certificado. Clique em 'Sair com Segurança' em outro dispositivo."
+            )
+        if "Cod=4005" in url or "erroLinux" in url:
+            return "ERRO_4005: Instabilidade temporária do servidor da Receita (ERRO_BANCO_CONEXAO)."
+        return None
+
+    def _aguardar_saida_captcha(
+        self,
+        pg: Page,
+        evento_parar: Optional[threading.Event] = None,
+        timeout_segundos: int = 180,
+    ) -> bool:
+        """
+        Aguarda o usuário resolver manualmente o hCaptcha quando a DCTFWeb exibir Captcha.aspx.
+        Nunca resolve nem burla CAPTCHA automaticamente.
+        """
+        if "Captcha.aspx" not in (pg.url or ""):
+            return True
+        logger.warning(
+            "DCTFWeb exibiu Paginas/Captcha.aspx. Resolva 'Sou humano' e clique em 'Prosseguir' "
+            "na janela do Chrome..."
+        )
+        inicio = time.monotonic()
+        while time.monotonic() - inicio < timeout_segundos:
+            if evento_parar and evento_parar.is_set():
+                return False
+            if "ListaDctfs.aspx" in (pg.url or ""):
+                logger.info("Captcha concluído pelo usuário. ListaDctfs.aspx carregada.")
+                return True
+            time.sleep(1.0)
+        logger.error("Tempo esgotado aguardando resolução manual do Captcha.aspx na DCTFWeb.")
+        return False
+
+    def conectar(self, evento_parar: Optional[threading.Event] = None) -> bool:
+        """
+        Garante que a sessão autenticada do e-CAC e da DCTFWeb (ListaDctfs.aspx) esteja pronta.
+        Reaproveita aba já aberta da DCTFWeb quando disponível.
+        """
+        self._localizar_paginas()
+
+        # 1. Já existe aba da DCTFWeb aberta
+        if self.dctf_page is not None:
+            erro = self._verificar_erros_ecac(self.dctf_page)
+            if erro:
+                logger.warning(erro)
+            elif "ListaDctfs.aspx" in (self.dctf_page.url or ""):
+                logger.info("Sessão ativa da DCTFWeb detectada em aba aberta.")
+                return True
+            elif "Captcha.aspx" in (self.dctf_page.url or ""):
+                return self._aguardar_saida_captcha(self.dctf_page, evento_parar)
+
+        # 2. Abre/usa aba do e-CAC para entrar na DCTFWeb
+        pg = self.ecac_page or self.page
+        if "cav.receita.fazenda.gov.br/ecac" not in (pg.url or "").lower():
+            pg.goto(sel.URL_ECAC_HOME, wait_until="domcontentloaded", timeout=30000)
+            time.sleep(1.5)
+
+        erro = self._verificar_erros_ecac(pg)
+        if erro:
+            logger.error(erro)
+            return False
+
+        # Se redirecionou para login, tenta apenas acionar o fluxo Gov.br se estiver na tela inicial
+        if "autenticacao/login" in (pg.url or "").lower():
+            logger.warning("e-CAC não autenticado. Aguardando login no Chrome (Gov.br + Certificado)...")
+            inicio = time.monotonic()
+            while time.monotonic() - inicio < 180:
+                if evento_parar and evento_parar.is_set():
+                    return False
+                erro = self._verificar_erros_ecac(pg)
+                if erro:
+                    logger.error(erro)
+                    return False
+                if "cav.receita.fazenda.gov.br/ecac" in (pg.url or "").lower() and "autenticacao" not in (pg.url or "").lower():
+                    break
+                time.sleep(1.0)
+            else:
+                logger.error("Timeout aguardando login no e-CAC.")
+                return False
+
+        self.ecac_page = pg
+
+        # Fecha modais jQuery UI bloqueadores no e-CAC
+        try:
+            while pg.locator(sel.DIALOG_CLOSE_VISIVEL).count() > 0:
+                pg.locator(sel.DIALOG_CLOSE_VISIVEL).first.click()
+                time.sleep(0.3)
+        except Exception:
+            pass
+
+        # Abre DCTFWeb em nova aba
+        try:
+            with pg.context.expect_page(timeout=20000) as nova_aba:
+                pg.locator(sel.LINK_DCTFWEB).first.click()
+            self.dctf_page = nova_aba.value
+            self.dctf_page.wait_for_load_state("domcontentloaded", timeout=25000)
+            time.sleep(1.5)
+        except Exception as exc:
+            logger.error(f"Falha ao abrir a DCTFWeb a partir do e-CAC: {exc}")
+            return False
+
+        if "Captcha.aspx" in (self.dctf_page.url or ""):
+            return self._aguardar_saida_captcha(self.dctf_page, evento_parar)
+
+        return "ListaDctfs.aspx" in (self.dctf_page.url or "")
+
+    def _garantir_outorgantes_habilitado(self) -> None:
+        """Marca o checkbox 'Sou Procurador e desejo visualizar as declarações de meus outorgantes'."""
+        pg = self.dctf_page
+        assert pg is not None
+        chk = pg.locator(sel.CHK_LISTAR_OUTORGANTES)
+        if not chk.is_checked():
+            with pg.expect_navigation(wait_until="domcontentloaded", timeout=30000):
+                chk.check()
+            pg.wait_for_selector(sel.DDL_OUTORGANTES, state="attached", timeout=15000)
+            time.sleep(0.8)
+
+    def _pesquisar_lote(self, docs_lote: List[str], competencia: str) -> List[Dict[str, Any]]:
+        """
+        Seleciona até 10 documentos em #ctl00_cphConteudo_ddlOutorgantes, filtra a competência
+        e extrai as linhas da tabela GridViewDctfs com suas ações disponíveis.
+        """
+        pg = self.dctf_page
+        assert pg is not None
+        dt_ini, dt_fim = periodo_mes_para_filtro(competencia)
+
+        for tentativa in range(2):
+            try:
+                self._garantir_outorgantes_habilitado()
+                pg.evaluate(
+                    """(docs) => {
+                        const limpa = (s) => (s || '').replace(/\\D/g, '');
+                        const equiv = (optDigits, alvo) => {
+                            if (!optDigits || !alvo) return false;
+                            if (optDigits.includes(alvo)) return true;
+                            const a = alvo.replace(/^0+/, '');
+                            return a.length >= 8 && optDigits.includes(a);
+                        };
+                        const sel = document.querySelector('#ctl00_cphConteudo_ddlOutorgantes');
+                        if (!sel) return 0;
+                        let count = 0;
+                        for (const opt of sel.options) {
+                            const d = limpa(opt.text);
+                            const ok = docs.some(alvo => equiv(d, alvo));
+                            opt.selected = ok;
+                            if (ok) count++;
+                        }
+                        if (window.jQuery && jQuery(sel).selectpicker) {
+                            jQuery(sel).selectpicker('refresh');
+                        }
+                        return count;
+                    }""",
+                    docs_lote,
+                )
+
+                pg.locator(sel.TXT_DATA_INICIO).fill(dt_ini)
+                pg.locator(sel.TXT_DATA_FINAL).fill(dt_fim)
+                pg.locator(sel.TXT_DATA_TRANSMISSAO_INICIAL).fill("")
+                pg.locator(sel.TXT_DATA_TRANSMISSAO_FINAL).fill("")
+
+                with pg.expect_navigation(wait_until="domcontentloaded", timeout=35000):
+                    pg.locator(sel.BTN_PESQUISAR).click()
+                time.sleep(1.0)
+
+                erro = self._verificar_erros_ecac(pg)
+                if erro and "ERRO_4005" in erro and tentativa == 0:
+                    logger.warning("Erro 4005 ao pesquisar lote na DCTFWeb; tentando novamente...")
+                    pg.goto(sel.URL_DCTFWEB_LISTA, wait_until="domcontentloaded", timeout=30000)
+                    continue
+
+                return self._extrair_linhas_tabela()
+            except Exception as exc:
+                if tentativa == 0:
+                    logger.warning(f"Erro ao pesquisar lote ({exc}); tentando recarregar ListaDctfs...")
+                    pg.goto(sel.URL_DCTFWEB_LISTA, wait_until="domcontentloaded", timeout=30000)
+                else:
+                    raise
+        return []
+
+    def _extrair_linhas_tabela(self) -> List[Dict[str, Any]]:
+        """Extrai todas as linhas diretas da tabela #ctl00_cphConteudo_tabelaListagemDctf_GridViewDctfs."""
+        pg = self.dctf_page
+        assert pg is not None
+        return pg.evaluate(
+            """() => {
+                const t = document.querySelector('#ctl00_cphConteudo_tabelaListagemDctf_GridViewDctfs');
+                if (!t) return [];
+                const trs = [...t.querySelectorAll(':scope > tbody > tr')].slice(1);
+                return trs.map((r, idx) => {
+                    const tds = [...r.querySelectorAll(':scope > td')];
+                    if (tds.length < 10) return null;
+                    const c = tds.map(td => td.innerText.trim().replace(/\\s+/g, ' '));
+                    const chkGuia = r.querySelector('input[id$="_chkGuiaPagamento"]');
+                    const btnRecibo = r.querySelector('a[id$="_lkbVisualizarRecibo"]');
+                    const btnExtrato = r.querySelector('a[id$="_lkbVisualizarExtratoProcessamento"]');
+                    const acoes = [...r.querySelectorAll('a, button, input')].map(a => ({
+                        id: a.id || '',
+                        title: a.title || '',
+                        text: (a.innerText || a.value || '').trim()
+                    }));
+                    return {
+                        indice: idx,
+                        tipo_ni: c[0],
+                        ni: c[1],
+                        periodo: c[2],
+                        data_transmissao: c[3],
+                        categoria: c[4],
+                        origem: c[5],
+                        tipo: c[6],
+                        situacao: c[7],
+                        debito_apurado: c[8],
+                        saldo_a_pagar: c[9],
+                        texto_linha: r.innerText.trim().replace(/\\s+/g, ' '),
+                        chk_guia_id: chkGuia ? chkGuia.id : '',
+                        btn_recibo_id: btnRecibo ? btnRecibo.id : '',
+                        btn_extrato_id: btnExtrato ? btnExtrato.id : '',
+                        acoes
+                    };
+                }).filter(Boolean);
+            }"""
+        )
+
+    def _baixar_darf_linha(self, chk_guia_id: str, pasta_destino: Path, nome_arquivo: str) -> Optional[Path]:
+        """Marca apenas o checkbox da linha informada e baixa o DARF via 'Emitir Guia em Lote'."""
+        pg = self.dctf_page
+        assert pg is not None
+        # Desmarca eventuais checkboxes anteriores e marca só o atual
+        pg.evaluate(
+            """(alvoId) => {
+                for (const chk of document.querySelectorAll('input[id$="_chkGuiaPagamento"]')) {
+                    const marcar = chk.id === alvoId;
+                    if (chk.checked !== marcar) chk.click();
+                }
+            }""",
+            chk_guia_id,
+        )
+        time.sleep(0.3)
+        pasta_destino.mkdir(parents=True, exist_ok=True)
+        destino = pasta_destino / nome_arquivo
+
+        with pg.expect_download(timeout=30000) as dl_info:
+            pg.locator(sel.BTN_EMITIR_GUIA_LOTE).click(no_wait_after=True)
+        download = dl_info.value
+        download.save_as(str(destino))
+
+        # Desmarca para manter tela limpa
+        pg.evaluate(
+            """(alvoId) => {
+                const chk = document.getElementById(alvoId);
+                if (chk && chk.checked) chk.click();
+            }""",
+            chk_guia_id,
+        )
+        return destino if destino.exists() else None
+
+    def _baixar_pdf_botao(self, btn_id: str, pasta_destino: Path, nome_arquivo: str) -> Optional[Path]:
+        """Baixa PDF de Recibo ou Extrato de Processamento de uma linha Ativa."""
+        if not btn_id:
+            return None
+        pg = self.dctf_page
+        assert pg is not None
+        pasta_destino.mkdir(parents=True, exist_ok=True)
+        destino = pasta_destino / nome_arquivo
+        with pg.expect_download(timeout=30000) as dl_info:
+            pg.locator(f"#{btn_id}").click(no_wait_after=True)
+        dl_info.value.save_as(str(destino))
+        return destino if destino.exists() else None
+
+    def sair_com_seguranca(self) -> None:
+        """Encerra a sessão no e-CAC via 'Sair com Segurança' para liberar o certificado compartilhado."""
+        try:
+            self._localizar_paginas()
+            if self.ecac_page is not None:
+                btn = self.ecac_page.locator(sel.BTN_SAIR_SEGURANCA)
+                if btn.count() > 0:
+                    btn.first.click()
+                    time.sleep(1.0)
+                    logger.info("Sessão e-CAC encerrada via 'Sair com Segurança'.")
+        except Exception as exc:
+            logger.warning(f"Não foi possível clicar em 'Sair com Segurança': {exc}")
+
+    def processar_lote(
+        self,
+        empresas: List[Dict[str, Any]],
+        competencia: str,
+        apenas_conferir: bool = False,
+        exigir_valor_esperado: bool = True,
+        modo_prazo: str = "dia_15",
+        baixar_recibo: bool = False,
+        sair_ao_final: bool = False,
+        evento_parar: Optional[threading.Event] = None,
+        on_progresso: Optional[Callable[[int, int, Dict[str, Any]], None]] = None,
+    ) -> List[Dict[str, Any]]:
+        """
+        Executa a conferência e/ou emissão de DARF Previdenciário (DCTFWeb) para um lote de empresas.
+        """
+        resultados: List[Dict[str, Any]] = []
+        total = len(empresas)
+        comp_pasta = competencia.replace("/", "-")
+        comp_arquivo = competencia.replace("/", ".")
+
+        processadas = 0
+        for inicio in range(0, total, self.TAMANHO_LOTE_OUTORGANTES):
+            if evento_parar and evento_parar.is_set():
+                logger.warning("Processamento DCTFWeb interrompido pelo usuário.")
+                break
+
+            lote = empresas[inicio : inicio + self.TAMANHO_LOTE_OUTORGANTES]
+            docs_lote = [limpar_documento(e.get("documento_limpo") or e.get("cnpj") or e.get("documento") or "") for e in lote]
+            linhas = self._pesquisar_lote(docs_lote, competencia)
+
+            for emp in lote:
+                if evento_parar and evento_parar.is_set():
+                    break
+
+                doc_limpo = limpar_documento(emp.get("documento_limpo") or emp.get("cnpj") or emp.get("documento") or "")
+                doc_fmt = formatar_documento(doc_limpo)
+                razao = emp.get("razao_social") or doc_fmt
+                esperado_raw = emp.get("valor_esperado")
+                if esperado_raw is None:
+                    esperado_raw = emp.get("total_geral")
+                if esperado_raw is None:
+                    esperado_raw = emp.get("fgts_esperado")
+                valor_esperado = (
+                    Decimal(str(esperado_raw)).quantize(Decimal("0.01"))
+                    if esperado_raw is not None and float(esperado_raw) > 0
+                    else None
+                )
+
+                # Localiza linha correspondente na tabela (prioriza Geral / Geral PF e Ativa)
+                candidatas = [ln for ln in linhas if documentos_equivalentes(ln["ni"], doc_limpo)]
+                candidatas_geral = [ln for ln in candidatas if "geral" in (ln.get("categoria") or "").lower()]
+                escolhida = (candidatas_geral or candidatas or [None])[0]
+
+                res: Dict[str, Any] = {
+                    "cnpj": doc_fmt,
+                    "razao_social": razao,
+                    "competencia": competencia,
+                    "valor_folha": float(valor_esperado) if valor_esperado is not None else 0.0,
+                    "valor_portal": 0.0,
+                    "situacao_dctf": "Não encontrada",
+                    "data_transmissao": "",
+                    "origem": "",
+                    "tem_maed": False,
+                    "alerta_prazo": "",
+                    "status": "FALHA",
+                    "detalhes": "",
+                    "guia_baixada": "",
+                }
+
+                if escolhida is None:
+                    prazo_info = avaliar_situacao_prazo_e_maed(
+                        competencia=competencia,
+                        situacao="Não encontrada",
+                        modo_prazo=modo_prazo,
+                    )
+                    res["alerta_prazo"] = prazo_info["alerta_texto"]
+                    res["status"] = "NAO_ENCONTRADA"
+                    res["detalhes"] = f"Nenhuma DCTFWeb encontrada para {competencia}."
+                else:
+                    sit = escolhida["situacao"]
+                    saldo_portal = converter_decimal_br(escolhida["saldo_a_pagar"])
+                    res["situacao_dctf"] = sit
+                    res["data_transmissao"] = escolhida["data_transmissao"]
+                    res["origem"] = escolhida["origem"]
+                    res["valor_portal"] = float(saldo_portal)
+
+                    prazo_info = avaliar_situacao_prazo_e_maed(
+                        competencia=competencia,
+                        situacao=sit,
+                        data_transmissao_str=escolhida["data_transmissao"],
+                        texto_linha=escolhida["texto_linha"],
+                        acoes_linha=escolhida["acoes"],
+                        modo_prazo=modo_prazo,
+                    )
+                    res["tem_maed"] = prazo_info["tem_maed"]
+                    res["alerta_prazo"] = prazo_info["alerta_texto"]
+
+                    if sit.strip().lower() != "ativa":
+                        res["status"] = "PENDENTE_TRANSMISSAO"
+                        res["detalhes"] = f"DCTFWeb '{sit}' (não transmitida). {prazo_info['alerta_texto']}"
+                    elif exigir_valor_esperado and valor_esperado is None:
+                        res["status"] = "BLOQUEADO_SEM_VALOR"
+                        res["detalhes"] = "Valor esperado da folha não informado (trava de segurança ativa)."
+                    elif valor_esperado is not None and saldo_portal != valor_esperado:
+                        diff = saldo_portal - valor_esperado
+                        res["status"] = "DIVERGENCIA_VALOR"
+                        res["detalhes"] = (
+                            f"Divergência Folha (R$ {valor_esperado:.2f}) vs DCTFWeb (R$ {saldo_portal:.2f}) | "
+                            f"Dif: R$ {diff:+.2f} | Origem: {escolhida['origem']}"
+                        )
+                    elif apenas_conferir:
+                        res["status"] = "CONFERIDO_OK"
+                        res["detalhes"] = f"Conferido no centavo (R$ {saldo_portal:.2f}). {prazo_info['alerta_texto']}"
+                    elif saldo_portal <= Decimal("0.00"):
+                        res["status"] = "SEM_SALDO_A_PAGAR"
+                        res["detalhes"] = f"Declaração Ativa com Saldo a Pagar R$ 0,00. {prazo_info['alerta_texto']}"
+                    else:
+                        pasta_emp = self.output_base_dir / comp_pasta / f"{doc_limpo}_{sanitizar_nome_arquivo(razao)}"
+                        nome_darf = f"DARF INSS - {comp_arquivo}.pdf"
+                        caminho_darf = None
+                        if escolhida["chk_guia_id"]:
+                            caminho_darf = self._baixar_darf_linha(escolhida["chk_guia_id"], pasta_emp, nome_darf)
+                        if baixar_recibo and escolhida["btn_recibo_id"]:
+                            self._baixar_pdf_botao(escolhida["btn_recibo_id"], pasta_emp, f"Recibo DCTFWeb - {comp_arquivo}.pdf")
+
+                        if caminho_darf:
+                            res["guia_baixada"] = str(caminho_darf)
+                            res["status"] = "SUCESSO"
+                            res["detalhes"] = f"DARF emitido (R$ {saldo_portal:.2f}). {prazo_info['alerta_texto']}"
+                        else:
+                            res["status"] = "FALHA_DOWNLOAD"
+                            res["detalhes"] = "Não foi possível baixar o DARF da linha."
+
+                resultados.append(res)
+                processadas += 1
+                if on_progresso:
+                    on_progresso(processadas, total, res)
+
+        if sair_ao_final:
+            self.sair_com_seguranca()
+
+        return resultados

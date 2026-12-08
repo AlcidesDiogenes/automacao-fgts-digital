@@ -77,6 +77,25 @@ def executar_modo_cli(args):
 
     try:
         page = browser_mgr.iniciar()
+        if getattr(args, "modulo", "fgts") == "inss":
+            from src.modules.ecac_dctfweb.bot import DCTFWebBot
+            import pandas as pd
+            bot_inss = DCTFWebBot(page=page, output_base_dir=output_dir)
+            if not bot_inss.conectar():
+                logger.error("Falha ao conectar na DCTFWeb via e-CAC.")
+                sys.exit(1)
+            resultados = bot_inss.processar_lote(
+                empresas,
+                competencia,
+                apenas_conferir=args.conferir,
+                exigir_valor_esperado=exigir_valor_esperado,
+            )
+            output_dir.mkdir(parents=True, exist_ok=True)
+            rel_path = output_dir / f"Relatorio_INSS_DCTFWeb_{competencia.replace('/', '-')}.xlsx"
+            pd.DataFrame(resultados).to_excel(rel_path, index=False)
+            logger.info(f"Processamento INSS concluído! Relatório gerado: {rel_path}")
+            return
+
         bot = FGTSDigitalBot(page=page, output_base_dir=output_dir)
 
         if not bot.login():
@@ -105,6 +124,7 @@ def criar_parser_argumentos() -> argparse.ArgumentParser:
     parser.add_argument("--output", help="Pasta de saída para os arquivos")
     parser.add_argument("--headless", action="store_true", help="Executar navegador em segundo plano")
     parser.add_argument("--conferir", action="store_true", help="Apenas conferir valores no portal, sem emitir guias")
+    parser.add_argument("--modulo", choices=["fgts", "inss"], default="fgts", help="Módulo a executar: fgts (padrão) ou inss (e-CAC/DCTFWeb)")
     return parser
 
 

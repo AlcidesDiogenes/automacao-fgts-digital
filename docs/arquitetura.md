@@ -20,9 +20,11 @@ flowchart LR
     subgraph App["Aplicação (Python)"]
         UI["src/ui/app.py<br/>Interface CustomTkinter"]
         CLI["main.py --cli"]
-        PARSER["folha_relatorio/parser_pdf.py<br/>Leitor do Domínio"]
+        PARSER["folha_relatorio/parser_pdf.py<br/>Leitor do Domínio (FGTS)"]
+        PARSER_INSS["folha_relatorio/parser_tributos_federais.py<br/>Leitor Tributos Federais (INSS/IRRF)"]
         EXCEL["core/excel_manager.py<br/>Planilhas"]
-        BOT["fgts_digital/bot.py<br/>Robô do portal"]
+        BOT["fgts_digital/bot.py<br/>Robô FGTS Digital"]
+        BOT_INSS["ecac_dctfweb/bot.py<br/>Robô DCTFWeb (INSS)"]
         VAL["fgts_digital/validacao_pdf.py<br/>Conferência dos PDFs"]
         BROWSER["core/browser.py<br/>Chrome via CDP"]
         LOG["utils/logger.py"]
@@ -31,15 +33,18 @@ flowchart LR
         CHROME["Google Chrome<br/>porta 9222 (127.0.0.1)"]
         GOV["Gov.br SSO<br/>(mTLS certificado Windows)"]
         FGTS["FGTS Digital"]
+        ECAC["e-CAC / DCTFWeb"]
     end
-    PDF --> PARSER --> UI
+    PDF --> PARSER & PARSER_INSS --> UI
     XLSX --> EXCEL --> UI & CLI
     CFG --> UI & CLI
-    UI & CLI --> BOT
+    UI & CLI --> BOT & BOT_INSS
     BOT --> BROWSER --> CHROME --> GOV --> FGTS
+    BOT_INSS --> BROWSER
+    GOV --> ECAC
     BOT --> VAL
-    BOT --> EXCEL
-    BOT & UI & PARSER --> LOG
+    BOT & BOT_INSS --> EXCEL
+    BOT & BOT_INSS & UI & PARSER --> LOG
 ```
 
 | Componente | Arquivo | Responsabilidade |

@@ -21,7 +21,9 @@ from src.core.excel_manager import ExcelManager
 from src.core.browser import BrowserManager
 from src.modules.fgts_digital.bot import FGTSDigitalBot
 from src.modules.fgts_digital.parser import normalizar_competencia, limpar_cnpj, formatar_cnpj, validar_cnpj
+from src.modules.ecac_dctfweb.bot import DCTFWebBot
 from src.modules.folha_relatorio.parser_pdf import RelatorioFolhaParser
+from src.modules.folha_relatorio.parser_tributos_federais import TributosFederaisParser
 from src.utils.logger import logger, add_log_listener, remove_log_listener
 from src.ui.theme import CORES, RAIO, FONTE_FAMILIA, FONTE_MONO
 from src.core.updater import UpdaterManager
@@ -77,6 +79,12 @@ class FGTSDigitalApp(ctk.CTk):
 
         # Emissão: exigir valor esperado da folha antes de emitir
         self.exigir_valor_esperado_var = tk.BooleanVar(value=True)
+
+        # Módulo ativo ("fgts" ou "inss") e opções do e-CAC / DCTFWeb
+        self.portal_modulo_var = tk.StringVar(value="fgts")
+        self.inss_modo_prazo_var = tk.StringVar(value="dia_15")
+        self.inss_baixar_recibo_var = tk.BooleanVar(value=False)
+        self.inss_sair_ao_final_var = tk.BooleanVar(value=False)
 
         # Carrega parâmetros persistidos em config/parametros.json
         self._carregar_parametros()
@@ -586,9 +594,22 @@ class FGTSDigitalApp(ctk.CTk):
         )
         lbl_tit_params.grid(row=0, column=0, columnspan=4, padx=15, pady=(12, 8), sticky="w")
 
+        # Seletor de Portal / Obrigação (FGTS Digital vs INSS / DCTFWeb)
+        portal_box = ctk.CTkFrame(card_params, fg_color="transparent")
+        portal_box.grid(row=0, column=1, columnspan=2, padx=5, pady=(12, 8), sticky="e")
+
+        self.seg_portal_modulo = ctk.CTkSegmentedButton(
+            portal_box,
+            values=["🏛 FGTS Digital", "🧾 INSS / DCTFWeb"],
+            command=self._ao_selecionar_portal_ui,
+            font=ctk.CTkFont(size=12, weight="bold"),
+        )
+        self.seg_portal_modulo.set("🏛 FGTS Digital")
+        self.seg_portal_modulo.pack(side="right")
+
         # Competência
-        lbl_comp = ctk.CTkLabel(card_params, text="Competência FGTS:", font=ctk.CTkFont(size=12))
-        lbl_comp.grid(row=1, column=0, padx=15, pady=6, sticky="w")
+        self.lbl_comp_titulo = ctk.CTkLabel(card_params, text="Competência FGTS:", font=ctk.CTkFont(size=12))
+        self.lbl_comp_titulo.grid(row=1, column=0, padx=15, pady=6, sticky="w")
 
         comp_box = ctk.CTkFrame(card_params, fg_color="transparent")
         comp_box.grid(row=1, column=1, columnspan=3, padx=5, pady=6, sticky="w")
@@ -681,6 +702,43 @@ class FGTSDigitalApp(ctk.CTk):
             variable=self.headless_var
         )
         self.sw_headless.grid(row=1, column=1, sticky="w", pady=4)
+
+        # Opções específicas do módulo INSS / DCTFWeb (e-CAC)
+        self.frame_opcoes_inss = ctk.CTkFrame(switches_box, fg_color="transparent")
+        self.frame_opcoes_inss.grid(row=2, column=0, sticky="ew", pady=(8, 0))
+        self.frame_opcoes_inss.grid_columnconfigure(0, weight=1, uniform="inss_opts")
+        self.frame_opcoes_inss.grid_columnconfigure(1, weight=1, uniform="inss_opts")
+
+        prazo_box = ctk.CTkFrame(self.frame_opcoes_inss, fg_color="transparent")
+        prazo_box.grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 6))
+        ctk.CTkLabel(prazo_box, text="Alerta de Prazo DCTFWeb:", font=ctk.CTkFont(size=12, weight="bold")).pack(side="left", padx=(0, 10))
+        self.seg_inss_prazo = ctk.CTkSegmentedButton(
+            prazo_box,
+            values=["Dia 15 (Preventivo)", "Último dia útil (RFB)"],
+            command=self._ao_selecionar_prazo_inss_ui,
+            font=ctk.CTkFont(size=11, weight="bold"),
+        )
+        self.seg_inss_prazo.set("Dia 15 (Preventivo)" if self.inss_modo_prazo_var.get() == "dia_15" else "Último dia útil (RFB)")
+        self.seg_inss_prazo.pack(side="left")
+
+        self.sw_inss_recibo = ctk.CTkSwitch(
+            self.frame_opcoes_inss,
+            text="Baixar Recibo junto com DARF",
+            variable=self.inss_baixar_recibo_var,
+            font=ctk.CTkFont(weight="bold"),
+            command=self._salvar_parametros_silencioso,
+        )
+        self.sw_inss_recibo.grid(row=1, column=0, sticky="w", pady=4, padx=(0, 12))
+
+        self.sw_inss_sair = ctk.CTkSwitch(
+            self.frame_opcoes_inss,
+            text="Sair com Segurança ao final (e-CAC)",
+            variable=self.inss_sair_ao_final_var,
+            font=ctk.CTkFont(weight="bold"),
+            command=self._salvar_parametros_silencioso,
+        )
+        self.sw_inss_sair.grid(row=1, column=1, sticky="w", pady=4)
+        self.frame_opcoes_inss.grid_remove()
 
         # Card 2: Ação Central de Disparo e Progresso
         card_action = ctk.CTkFrame(
@@ -1397,6 +1455,14 @@ class FGTSDigitalApp(ctk.CTk):
                 self.exigir_valor_esperado_var.set(bool(emissao["exigir_valor_esperado"]))
             if "verificar_vencidos" in emissao:
                 self.verificar_vencidos_var.set(bool(emissao["verificar_vencidos"]))
+
+            inss_cfg = dados.get("inss", {})
+            if inss_cfg.get("modo_prazo") in ("dia_15", "ultimo_dia_util"):
+                self.inss_modo_prazo_var.set(inss_cfg["modo_prazo"])
+            if "baixar_recibo" in inss_cfg:
+                self.inss_baixar_recibo_var.set(bool(inss_cfg["baixar_recibo"]))
+            if "sair_ao_final" in inss_cfg:
+                self.inss_sair_ao_final_var.set(bool(inss_cfg["sair_ao_final"]))
         except Exception as e:
             logger.warning(f"Não foi possível carregar config/parametros.json: {e}")
 
@@ -1420,7 +1486,12 @@ class FGTSDigitalApp(ctk.CTk):
             "emissao": {
                 "exigir_valor_esperado": self.exigir_valor_esperado_var.get(),
                 "verificar_vencidos": self.verificar_vencidos_var.get(),
-            }
+            },
+            "inss": {
+                "modo_prazo": self.inss_modo_prazo_var.get(),
+                "baixar_recibo": self.inss_baixar_recibo_var.get(),
+                "sair_ao_final": self.inss_sair_ao_final_var.get(),
+            },
         }
 
     def _salvar_parametros_silencioso(self):
@@ -1546,6 +1617,27 @@ class FGTSDigitalApp(ctk.CTk):
 
         try:
             logger.info(f"Lendo relatório PDF: {caminho.name}...")
+            from pypdf import PdfReader
+            primeira_pag = (PdfReader(str(caminho)).pages[0].extract_text() or "") if caminho.exists() else ""
+            if TributosFederaisParser.eh_relatorio_tributos_federais(primeira_pag):
+                empresas = TributosFederaisParser.parse_pdf(caminho)
+                self.empresas_folha_pdf = empresas
+                self._renderizar_tabela_folha()
+
+                total_emp = len(empresas)
+                tot_inss = sum(e.get("inss_total", 0.0) for e in empresas)
+                tot_irrf = sum(e.get("irrf_folha", 0.0) for e in empresas)
+                tot_recolher = sum(e.get("total_geral", 0.0) for e in empresas)
+                resumo = (
+                    f"✔ {total_emp} entidades (Tributos Federais)   |   "
+                    f"INSS Total: R$ {tot_inss:,.2f}   |   "
+                    f"IRRF Folha: R$ {tot_irrf:,.2f}   |   "
+                    f"Total a Recolher: R$ {tot_recolher:,.2f}"
+                )
+                self.lbl_resumo_folha.configure(text=resumo, text_color="#22C55E")
+                self._atualizar_cards_kpi()
+                return
+
             regras = {
                 "fgts_mensal": self.param_fgts_mensal_var.get(),
                 "emp_cred_trab": self.param_emp_cred_trab_var.get(),
@@ -1642,10 +1734,16 @@ class FGTSDigitalApp(ctk.CTk):
 
     def _enviar_folha_para_robo(self):
         empresas = self._coletar_empresas_editadas_folha()
-        selecionadas = [e for e in empresas if e["selecionado"] and e["tipo_doc"] == "CNPJ"]
+        aceita_cpf = self.portal_modulo_var.get() == "inss" or any(
+            e.get("origem_relatorio") == "tributos_federais" for e in self.empresas_folha_pdf
+        )
+        if aceita_cpf:
+            selecionadas = [e for e in empresas if e["selecionado"] and e["tipo_doc"] in ("CNPJ", "CPF")]
+        else:
+            selecionadas = [e for e in empresas if e["selecionado"] and e["tipo_doc"] == "CNPJ"]
 
         if not selecionadas:
-            messagebox.showwarning("Atenção", "Nenhuma empresa (CNPJ) selecionada para enviar ao robô.")
+            messagebox.showwarning("Atenção", "Nenhuma empresa selecionada para enviar ao robô.")
             return
 
         import pandas as pd
@@ -1885,9 +1983,27 @@ class FGTSDigitalApp(ctk.CTk):
         """Agenda uma função para rodar na thread principal (via fila; seguro em qualquer thread)."""
         self._fila_ui.put(lambda: funcao(*args, **kwargs))
 
+    def _ao_selecionar_portal_ui(self, escolha: str):
+        """Alterna entre FGTS Digital e INSS / DCTFWeb (e-CAC) no painel principal."""
+        eh_inss = "INSS" in escolha
+        self.portal_modulo_var.set("inss" if eh_inss else "fgts")
+        if hasattr(self, "lbl_comp_titulo"):
+            self.lbl_comp_titulo.configure(text="Competência INSS:" if eh_inss else "Competência FGTS:")
+        if hasattr(self, "frame_opcoes_inss"):
+            if eh_inss:
+                self.frame_opcoes_inss.grid()
+            else:
+                self.frame_opcoes_inss.grid_remove()
+
+    def _ao_selecionar_prazo_inss_ui(self, escolha: str):
+        """Atualiza o modo de alerta de prazo da DCTFWeb ('dia_15' ou 'ultimo_dia_util')."""
+        self.inss_modo_prazo_var.set("dia_15" if "15" in escolha else "ultimo_dia_util")
+        self._salvar_parametros_silencioso()
+
     def _coletar_config_execucao(self) -> Dict[str, Any]:
         """Lê todas as opções da tela (thread principal) para a thread do robô."""
         return {
+            "portal_modulo": self.portal_modulo_var.get(),
             "competencia": self._obter_competencia_selecionada(),
             "excel_path": Path(self.excel_path_var.get().strip()),
             "output_dir": settings.resolver_caminho(self.output_dir_var.get()),
@@ -1902,6 +2018,9 @@ class FGTSDigitalApp(ctk.CTk):
             "exigir_valor_esperado": self.exigir_valor_esperado_var.get(),
             "verificar_vencidos": self.verificar_vencidos_var.get(),
             "apenas_vencidos": self.apenas_vencidos_var.get(),
+            "inss_modo_prazo": self.inss_modo_prazo_var.get(),
+            "inss_baixar_recibo": self.inss_baixar_recibo_var.get(),
+            "inss_sair_ao_final": self.inss_sair_ao_final_var.get(),
         }
 
     def _iniciar_execucao(self):
@@ -1970,6 +2089,10 @@ class FGTSDigitalApp(ctk.CTk):
         return "erros"
 
     def _executar_em_background(self, config: Dict[str, Any]):
+        if config.get("portal_modulo") == "inss":
+            self._executar_inss_em_background(config)
+            return
+
         competencia = config["competencia"]
         apenas_conferir = config["apenas_conferir"]
         apenas_vencidos = bool(config.get("apenas_vencidos", False))
@@ -2106,6 +2229,99 @@ class FGTSDigitalApp(ctk.CTk):
         except Exception as e:
             logger.error(f"Erro inesperado durante a automação: {e}")
             self._na_ui(messagebox.showerror, "Erro", f"Ocorreu um erro durante o processamento:\n{e}")
+        finally:
+            if self.browser_manager:
+                self.browser_manager.fechar()
+            self._na_ui(self._finalizar_execucao_ui)
+
+    def _executar_inss_em_background(self, config: Dict[str, Any]):
+        """Executa a conferência/emissão de INSS (DCTFWeb / e-CAC) em background."""
+        competencia = config["competencia"]
+        apenas_conferir = config["apenas_conferir"]
+        output_dir = config["output_dir"]
+        modo_prazo = config.get("inss_modo_prazo", "dia_15")
+        baixar_recibo = bool(config.get("inss_baixar_recibo", False))
+        sair_ao_final = bool(config.get("inss_sair_ao_final", False))
+
+        logger.info(f"--- Iniciando Rodada INSS / DCTFWeb (Competência: {competencia}) ---")
+        self._na_ui(self.lbl_progresso.configure, text=f"Conectando ao e-CAC / DCTFWeb ({competencia})...")
+
+        try:
+            empresas = ExcelManager.ler_empresas(config["excel_path"], competencia_padrao=competencia)
+            total = len(empresas)
+            if total == 0:
+                logger.warning("Nenhuma empresa válida encontrada na planilha.")
+                return
+
+            self.browser_manager = BrowserManager(
+                headless=config["headless"],
+                downloads_path=output_dir,
+            )
+            page = self.browser_manager.iniciar()
+            bot = DCTFWebBot(page=page, output_base_dir=output_dir)
+
+            if not bot.conectar(evento_parar=self.evento_parar):
+                logger.error("Falha ao conectar/autenticar na DCTFWeb via e-CAC.")
+                self._na_ui(
+                    messagebox.showerror,
+                    "Erro de Conexão e-CAC",
+                    "Não foi possível conectar à DCTFWeb no Chrome.\n"
+                    "Verifique o login Gov.br, erro 93003 (sessão simultânea) ou Captcha.aspx.",
+                )
+                return
+
+            def ao_progresso_inss(idx: int, tot: int, res: Dict[str, Any]):
+                self._na_ui(self.progress_bar.set, idx / tot)
+                self._na_ui(
+                    self.lbl_progresso.configure,
+                    text=f"[{idx}/{tot}] {res.get('cnpj')} | {res.get('status')} | {res.get('alerta_prazo', '')}",
+                )
+
+            resultados = bot.processar_lote(
+                empresas=empresas,
+                competencia=competencia,
+                apenas_conferir=apenas_conferir,
+                exigir_valor_esperado=config["exigir_valor_esperado"],
+                modo_prazo=modo_prazo,
+                baixar_recibo=baixar_recibo,
+                sair_ao_final=sair_ao_final,
+                evento_parar=self.evento_parar,
+                on_progresso=ao_progresso_inss,
+            )
+
+            rel_path = None
+            if resultados:
+                import pandas as pd
+                output_dir.mkdir(parents=True, exist_ok=True)
+                rel_path = output_dir / f"Relatorio_INSS_DCTFWeb_{competencia.replace('/', '-')}.xlsx"
+                pd.DataFrame(resultados).to_excel(rel_path, index=False)
+                logger.info(f"Relatório INSS/DCTFWeb salvo em: {rel_path.name}")
+
+            sucessos = sum(1 for r in resultados if r["status"] in ("SUCESSO", "CONFERIDO_OK"))
+            pendentes_tx = sum(1 for r in resultados if r["status"] == "PENDENTE_TRANSMISSAO")
+            divergencias = sum(1 for r in resultados if r["status"] == "DIVERGENCIA_VALOR")
+            com_maed = sum(1 for r in resultados if r.get("tem_maed"))
+            nao_enc = sum(1 for r in resultados if r["status"] == "NAO_ENCONTRADA")
+
+            texto_final = (
+                f"INSS Concluído! OK/Emitidas: {sucessos}/{total} | "
+                f"Em andamento: {pendentes_tx} | Divergências: {divergencias} | MAED: {com_maed}"
+            )
+            msg = (
+                f"Rodada INSS / DCTFWeb finalizada!\n\n"
+                f"Total de Empresas: {total}\n"
+                f"Conferidas / DARFs Emitidos: {sucessos}\n"
+                f"Em andamento (Não transmitidas): {pendentes_tx}\n"
+                f"Divergências de Valor (ex.: EFD-Reinf): {divergencias}\n"
+                f"Alertas de MAED / Atraso: {com_maed}\n"
+                f"Não encontradas na DCTFWeb: {nao_enc}\n\n"
+                + (f"Relatório salvo em: {rel_path.name}" if rel_path else "")
+            )
+            self._na_ui(self.lbl_progresso.configure, text=texto_final)
+            self._na_ui(messagebox.showinfo, "INSS / DCTFWeb Concluído", msg)
+        except Exception as e:
+            logger.error(f"Erro inesperado na automação INSS/DCTFWeb: {e}")
+            self._na_ui(messagebox.showerror, "Erro INSS / DCTFWeb", f"Ocorreu um erro:\n{e}")
         finally:
             if self.browser_manager:
                 self.browser_manager.fechar()
