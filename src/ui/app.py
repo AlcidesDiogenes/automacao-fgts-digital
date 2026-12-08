@@ -448,18 +448,30 @@ class FGTSDigitalApp(ctk.CTk):
                 text_color="#DC2626"
             )
 
+    def _ao_selecionar_modo_ui(self, modo: str):
+        """Callback do seletor segmentado de modo de execução."""
+        if modo == "🔍 Apenas Conferir":
+            self.apenas_conferir_var.set(True)
+            self.apenas_vencidos_var.set(False)
+            self._alternar_modo_conferencia()
+        elif modo == "🔎 Só Vencidos / Atrasos":
+            self.apenas_conferir_var.set(False)
+            self.apenas_vencidos_var.set(True)
+            self._alternar_modo_apenas_vencidos()
+        else:
+            self.apenas_conferir_var.set(False)
+            self.apenas_vencidos_var.set(False)
+            self._alternar_modo_conferencia()
+
     def _alternar_modo_conferencia(self):
         """Alterna os textos de status e ação entre emissão, conferência e apenas vencidos."""
         if self.apenas_vencidos_var.get():
             self.apenas_vencidos_var.set(False)
-        if self.apenas_vencidos_var.get():
-            self.btn_iniciar.configure(
-                text="🔎 Verificar FGTS Vencido / Em Atraso",
-                fg_color=CORES["success"],
-                hover_color=CORES["success_hover"],
-                state="normal"
-            )
-        elif self.apenas_conferir_var.get():
+        if hasattr(self, "lbl_comp_dica"):
+            self.lbl_comp_dica.configure(text="Obrigatório — digite a competência (ex.: 11/2026, 112026, nov/26)")
+        if self.apenas_conferir_var.get():
+            if hasattr(self, "seg_modo_execucao"):
+                self.seg_modo_execucao.set("🔍 Apenas Conferir")
             self.btn_iniciar.configure(
                 text="🔍 Iniciar Conferência de Valores",
                 fg_color=CORES["success"],
@@ -469,6 +481,8 @@ class FGTSDigitalApp(ctk.CTk):
                 text="Modo Conferência ativo: O robô apenas consultará e comparará os valores do relatório com o FGTS Digital (sem emitir guia)."
             )
         else:
+            if hasattr(self, "seg_modo_execucao"):
+                self.seg_modo_execucao.set("▶ Emitir Guias")
             self.btn_iniciar.configure(
                 text="▶ Iniciar Automação",
                 fg_color=CORES["success"],
@@ -483,6 +497,8 @@ class FGTSDigitalApp(ctk.CTk):
         """Ativa/desativa o modo dedicado para apenas verificar FGTS vencido/em atraso sem exigir competência."""
         if self.apenas_vencidos_var.get():
             self.apenas_conferir_var.set(False)
+            if hasattr(self, "seg_modo_execucao"):
+                self.seg_modo_execucao.set("🔎 Só Vencidos / Atrasos")
             self.btn_iniciar.configure(
                 text="🔎 Verificar FGTS Vencido / Em Atraso",
                 fg_color=CORES["success"],
@@ -604,61 +620,67 @@ class FGTSDigitalApp(ctk.CTk):
         btn_buscar_out = ctk.CTkButton(card_params, text="Alterar...", width=80, command=self._selecionar_output)
         btn_buscar_out.grid(row=2, column=2, padx=(5, 15), pady=6)
 
-        # Opções Switches
+        # Modo de Execução + Opções em Grade Simétrica 2x2
         switches_box = ctk.CTkFrame(card_params, fg_color="transparent")
-        switches_box.grid(row=3, column=0, columnspan=3, padx=15, pady=(8, 12), sticky="w")
+        switches_box.grid(row=3, column=0, columnspan=3, padx=15, pady=(10, 14), sticky="ew")
+        switches_box.grid_columnconfigure(0, weight=1)
+
+        modo_frame = ctk.CTkFrame(switches_box, fg_color="transparent")
+        modo_frame.grid(row=0, column=0, sticky="ew", pady=(0, 10))
+
+        ctk.CTkLabel(
+            modo_frame,
+            text="Modo de Execução:",
+            font=ctk.CTkFont(size=12, weight="bold"),
+        ).pack(side="left", padx=(0, 12))
+
+        self.seg_modo_execucao = ctk.CTkSegmentedButton(
+            modo_frame,
+            values=["▶ Emitir Guias", "🔍 Apenas Conferir", "🔎 Só Vencidos / Atrasos"],
+            command=self._ao_selecionar_modo_ui,
+            font=ctk.CTkFont(size=12, weight="bold"),
+        )
+        self.seg_modo_execucao.set("▶ Emitir Guias")
+        self.seg_modo_execucao.pack(side="left")
+
+        opcoes_grid = ctk.CTkFrame(switches_box, fg_color="transparent")
+        opcoes_grid.grid(row=1, column=0, sticky="ew")
+        opcoes_grid.grid_columnconfigure(0, weight=1, uniform="opts")
+        opcoes_grid.grid_columnconfigure(1, weight=1, uniform="opts")
 
         self.sw_trava = ctk.CTkSwitch(
-            switches_box,
-            text="Bloquear emissão em caso de divergência de valores com a folha (Recomendado)",
+            opcoes_grid,
+            text="Bloquear se divergir da folha",
             variable=self.travar_divergencia_var,
             font=ctk.CTkFont(weight="bold"),
             command=self._atualizar_cards_kpi
         )
-        self.sw_trava.pack(anchor="w", pady=3)
+        self.sw_trava.grid(row=0, column=0, sticky="w", pady=4, padx=(0, 12))
 
         self.sw_exigir_valor = ctk.CTkSwitch(
-            switches_box,
-            text="Exigir valor esperado da folha para emitir a guia (Recomendado)",
+            opcoes_grid,
+            text="Exigir valor da folha para emitir",
             variable=self.exigir_valor_esperado_var,
             font=ctk.CTkFont(weight="bold"),
             command=self._salvar_parametros_silencioso
         )
-        self.sw_exigir_valor.pack(anchor="w", pady=3)
-
-        self.sw_headless = ctk.CTkSwitch(
-            switches_box,
-            text="Executar em segundo plano (Ocultar janelas secundárias)",
-            variable=self.headless_var
-        )
-        self.sw_headless.pack(anchor="w", pady=3)
-
-        self.sw_apenas_conferir = ctk.CTkSwitch(
-            switches_box,
-            text="Apenas conferir se os valores do relatório e FGTS Digital são iguais (Sem emitir guia)",
-            variable=self.apenas_conferir_var,
-            font=ctk.CTkFont(weight="bold"),
-            command=self._alternar_modo_conferencia
-        )
-        self.sw_apenas_conferir.pack(anchor="w", pady=3)
+        self.sw_exigir_valor.grid(row=1, column=0, sticky="w", pady=4, padx=(0, 12))
 
         self.sw_verificar_vencidos = ctk.CTkSwitch(
-            switches_box,
-            text="Verificar FGTS em aberto / vencido de competências anteriores",
+            opcoes_grid,
+            text="Alertar débitos vencidos anteriores",
             variable=self.verificar_vencidos_var,
             font=ctk.CTkFont(weight="bold"),
             command=self._salvar_parametros_silencioso
         )
-        self.sw_verificar_vencidos.pack(anchor="w", pady=3)
+        self.sw_verificar_vencidos.grid(row=0, column=1, sticky="w", pady=4)
 
-        self.sw_apenas_vencidos = ctk.CTkSwitch(
-            switches_box,
-            text="Apenas verificar FGTS vencido / em atraso (não exige competência)",
-            variable=self.apenas_vencidos_var,
-            font=ctk.CTkFont(weight="bold"),
-            command=self._alternar_modo_apenas_vencidos
+        self.sw_headless = ctk.CTkSwitch(
+            opcoes_grid,
+            text="Ocultar janelas secundárias",
+            variable=self.headless_var
         )
-        self.sw_apenas_vencidos.pack(anchor="w", pady=3)
+        self.sw_headless.grid(row=1, column=1, sticky="w", pady=4)
 
         # Card 2: Ação Central de Disparo e Progresso
         card_action = ctk.CTkFrame(
