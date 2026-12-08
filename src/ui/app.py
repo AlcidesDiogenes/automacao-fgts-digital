@@ -416,7 +416,7 @@ class FGTSDigitalApp(ctk.CTk):
         )
         lbl_sub.pack(fill="x", padx=14, pady=(0, 10))
 
-        return {"frame": card, "val": lbl_val, "sub": lbl_sub, "badge": lbl_badge}
+        return {"frame": card, "ico": lbl_ico, "tit": lbl_tit, "val": lbl_val, "sub": lbl_sub, "badge": lbl_badge}
 
     def _atualizar_cards_kpi(self):
         """Atualiza os valores dos 3 cartões executivos no topo da aplicação."""
@@ -434,6 +434,19 @@ class FGTSDigitalApp(ctk.CTk):
         else:
             self.card_kpi_empresas["val"].configure(text=f"{qtd} Empresas")
             self.card_kpi_empresas["sub"].configure(text="Prontas na fila", text_color="#10B981")
+
+        # Card 2: Portal & Conexão (dinâmico conforme módulo ativo)
+        eh_inss = hasattr(self, "portal_modulo_var") and self.portal_modulo_var.get() == "inss"
+        if eh_inss:
+            self.card_kpi_cert["ico"].configure(text="🧾")
+            self.card_kpi_cert["tit"].configure(text="PORTAL E-CAC / DCTFWEB")
+            self.card_kpi_cert["val"].configure(text="e-CAC + DCTFWeb")
+            self.card_kpi_cert["sub"].configure(text="Conferência + EFD-Reinf", text_color="#0D9488")
+        else:
+            self.card_kpi_cert["ico"].configure(text="🔒")
+            self.card_kpi_cert["tit"].configure(text="CERTIFICADO DIGITAL")
+            self.card_kpi_cert["val"].configure(text="Certificado do Windows")
+            self.card_kpi_cert["sub"].configure(text="Repositório nativo do Windows", text_color="#22C55E")
 
         # Card 3: Trava de Divergência e Aviso de Modo Só Conferir
         if self.apenas_conferir_var.get():
@@ -554,8 +567,14 @@ class FGTSDigitalApp(ctk.CTk):
                 )
 
         # Atualiza título do Header Superior
+        eh_inss = hasattr(self, "portal_modulo_var") and self.portal_modulo_var.get() == "inss"
+        sub_painel = (
+            "INSS / DCTFWeb • Conferência automática, EFD-Reinf e emissão de DARF em lote"
+            if eh_inss
+            else "FGTS Digital • Emissão de guias GFD (PIX) e conferência via Procuração Gov.br"
+        )
         titulos = {
-            "painel": ("⚙ Painel de Controle e Execução", "Competência, pasta de destino e acionamento do robô em lote"),
+            "painel": ("⚙ Painel de Controle e Execução", sub_painel),
             "folha": ("📑 Importar Relatório (PDF)", "Extração automática, conferência do consignado e envio das empresas para o robô"),
             "empresas": ("📋 Fila de Empresas Carregadas", "Visualização dos CNPJs validados que serão processados na rodada atual"),
             "parametros": ("🛠 Parâmetros do Sistema", "Configurações de certificado digital, regras de leitura do PDF e nomenclatura de arquivos"),
@@ -609,12 +628,54 @@ class FGTSDigitalApp(ctk.CTk):
         self.seg_portal_modulo.set("🏛 FGTS Digital")
         self.seg_portal_modulo.pack(side="right")
 
+        # Faixa de Importação Rápida (1 Clique) no Painel Principal
+        quick_box = ctk.CTkFrame(
+            card_params,
+            corner_radius=RAIO["sm"],
+            fg_color=("#F1F5F9", "#0F172A"),
+            border_width=1,
+            border_color=(CORES["card_border_light"], CORES["card_border_dark"]),
+        )
+        quick_box.grid(row=1, column=0, columnspan=3, padx=15, pady=(0, 8), sticky="ew")
+        quick_box.grid_columnconfigure(1, weight=1)
+
+        btn_pdf_rapido = ctk.CTkButton(
+            quick_box,
+            text="📄 Importar PDF (1 Clique)",
+            height=34,
+            font=ctk.CTkFont(family=FONTE_FAMILIA, size=12, weight="bold"),
+            fg_color=CORES["primary"],
+            hover_color=CORES["primary_hover"],
+            command=self._importar_pdf_rapido_painel,
+        )
+        btn_pdf_rapido.grid(row=0, column=0, padx=10, pady=8, sticky="w")
+
+        self.lbl_status_pdf_rapido = ctk.CTkLabel(
+            quick_box,
+            text="Importe o PDF da Folha (FGTS) ou Tributos Federais (INSS) — módulo e competência são detectados automaticamente.",
+            font=ctk.CTkFont(size=11),
+            text_color="#94A3B8",
+            anchor="w",
+        )
+        self.lbl_status_pdf_rapido.grid(row=0, column=1, padx=6, pady=8, sticky="ew")
+
+        btn_ver_tabela_pdf = ctk.CTkButton(
+            quick_box,
+            text="📑 Ver Tabela",
+            width=100,
+            height=30,
+            fg_color="#334155",
+            hover_color="#475569",
+            command=lambda: self._navegar_para("folha"),
+        )
+        btn_ver_tabela_pdf.grid(row=0, column=2, padx=10, pady=8, sticky="e")
+
         # Competência
         self.lbl_comp_titulo = ctk.CTkLabel(card_params, text="Competência FGTS:", font=ctk.CTkFont(size=12))
-        self.lbl_comp_titulo.grid(row=1, column=0, padx=15, pady=6, sticky="w")
+        self.lbl_comp_titulo.grid(row=2, column=0, padx=15, pady=6, sticky="w")
 
         comp_box = ctk.CTkFrame(card_params, fg_color="transparent")
-        comp_box.grid(row=1, column=1, columnspan=3, padx=5, pady=6, sticky="w")
+        comp_box.grid(row=2, column=1, columnspan=3, padx=5, pady=6, sticky="w")
 
         # Sem textvariable: com ela o CTkEntry não exibe o placeholder. O campo e
         # self.comp_manual_var são sincronizados manualmente nos dois sentidos.
@@ -635,17 +696,17 @@ class FGTSDigitalApp(ctk.CTk):
 
         # Pasta onde salvar os arquivos emitidos
         lbl_out = ctk.CTkLabel(card_params, text="Salvar Arquivos em:", font=ctk.CTkFont(size=12))
-        lbl_out.grid(row=2, column=0, padx=15, pady=6, sticky="w")
+        lbl_out.grid(row=3, column=0, padx=15, pady=6, sticky="w")
 
         entry_out = ctk.CTkEntry(card_params, textvariable=self.output_dir_var)
-        entry_out.grid(row=2, column=1, padx=5, pady=6, sticky="ew")
+        entry_out.grid(row=3, column=1, padx=5, pady=6, sticky="ew")
 
         btn_buscar_out = ctk.CTkButton(card_params, text="Alterar...", width=80, command=self._selecionar_output)
-        btn_buscar_out.grid(row=2, column=2, padx=(5, 15), pady=6)
+        btn_buscar_out.grid(row=3, column=2, padx=(5, 15), pady=6)
 
         # Modo de Execução + Opções em Grade Simétrica 2x2
         switches_box = ctk.CTkFrame(card_params, fg_color="transparent")
-        switches_box.grid(row=3, column=0, columnspan=3, padx=15, pady=(10, 14), sticky="ew")
+        switches_box.grid(row=4, column=0, columnspan=3, padx=15, pady=(10, 14), sticky="ew")
         switches_box.grid_columnconfigure(0, weight=1)
 
         modo_frame = ctk.CTkFrame(switches_box, fg_color="transparent")
@@ -777,6 +838,16 @@ class FGTSDigitalApp(ctk.CTk):
             command=self._abrir_pasta_saida
         )
         self.btn_abrir_pasta.pack(side="left", padx=5)
+
+        self.btn_abrir_relatorio = ctk.CTkButton(
+            btn_box,
+            text="📊 Abrir Relatório",
+            width=130,
+            fg_color=CORES["accent_teal"],
+            hover_color=CORES["accent_teal_hover"],
+            command=self._abrir_ultimo_relatorio
+        )
+        self.btn_abrir_relatorio.pack(side="left", padx=5)
 
         self.btn_iniciar = ctk.CTkButton(
             btn_box,
@@ -1645,6 +1716,7 @@ class FGTSDigitalApp(ctk.CTk):
                     f"Total a Recolher: R$ {tot_recolher:,.2f}"
                 )
                 self.lbl_resumo_folha.configure(text=resumo, text_color="#22C55E")
+                self._sincronizar_modulo_por_empresas(empresas)
                 self._atualizar_cards_kpi()
                 return
 
@@ -1673,6 +1745,7 @@ class FGTSDigitalApp(ctk.CTk):
                 f"Rescisório: R$ {tot_rescisorio:,.2f}"
             )
             self.lbl_resumo_folha.configure(text=resumo, text_color="#22C55E")
+            self._sincronizar_modulo_por_empresas(empresas)
             self._atualizar_cards_kpi()
 
         except Exception as e:
@@ -1762,8 +1835,11 @@ class FGTSDigitalApp(ctk.CTk):
             return
 
         import pandas as pd
+        self._gravar_empresas_na_fila(selecionadas, mostrar_aviso=True, navegar_para_painel=True)
+
+    def _gravar_empresas_na_fila(self, selecionadas: List[Dict[str, Any]], mostrar_aviso: bool = True, navegar_para_painel: bool = True):
+        """Persiste as empresas selecionadas na planilha do robô e atualiza a UI."""
         excel_path = Path(self.excel_path_var.get().strip())
-        
         dados = []
         for e in selecionadas:
             item_xls = {
@@ -1771,7 +1847,7 @@ class FGTSDigitalApp(ctk.CTk):
                 "Razao_Social": e["razao_social"],
                 "Competencia": e["competencia"],
                 "Status": "Pendente",
-                "FGTS_Esperado": e["total_fgts"]
+                "FGTS_Esperado": e.get("total_fgts", e.get("total_geral", 0.0)),
             }
             if e.get("origem_relatorio") == "tributos_federais":
                 item_xls["INSS_Segurados"] = e.get("inss_segurados", 0.0)
@@ -1785,14 +1861,66 @@ class FGTSDigitalApp(ctk.CTk):
         logger.info(f"{len(selecionadas)} empresas importadas da folha salvas na planilha do robô.")
 
         self._carregar_e_exibir_empresas()
-        self._navegar_para("painel")
+        if navegar_para_painel:
+            self._navegar_para("painel")
 
-        msg = (
-            f"✔ {len(selecionadas)} empresas carregadas com sucesso no robô!\n\n"
-            f"Elas já estão prontas no Painel de Controle.\n"
-            f"Basta clicar em '▶ Iniciar Automação' para processar o lote."
+        if mostrar_aviso:
+            msg = (
+                f"✔ {len(selecionadas)} empresas carregadas com sucesso no robô!\n\n"
+                f"Elas já estão prontas no Painel de Controle.\n"
+                f"Basta clicar em '▶ Iniciar Automação' para processar o lote."
+            )
+            messagebox.showinfo("Empresas Enviadas ao Robô", msg)
+
+    def _sincronizar_modulo_por_empresas(self, empresas: List[Dict[str, Any]]):
+        """Detecta o módulo (INSS ou FGTS) e competência a partir do PDF importado."""
+        if not empresas:
+            return
+        eh_inss = any(e.get("origem_relatorio") == "tributos_federais" for e in empresas)
+        if hasattr(self, "seg_portal_modulo"):
+            alvo = "🧾 INSS / DCTFWeb" if eh_inss else "🏛 FGTS Digital"
+            self.seg_portal_modulo.set(alvo)
+            self._ao_selecionar_portal_ui(alvo)
+        comp = next((str(e.get("competencia") or "").strip() for e in empresas if e.get("competencia")), "")
+        if comp:
+            comp_norm = normalizar_competencia(comp)
+            if comp_norm:
+                self.comp_manual_var.set(comp_norm)
+        if hasattr(self, "lbl_status_pdf_rapido"):
+            mod_nome = "INSS / DCTFWeb" if eh_inss else "FGTS Digital"
+            self.lbl_status_pdf_rapido.configure(
+                text=f"✔ {len(empresas)} empresas prontas • Módulo: {mod_nome}" + (f" • Comp.: {self.comp_manual_var.get()}" if self.comp_manual_var.get() else ""),
+                text_color="#22C55E",
+            )
+
+    def _importar_pdf_rapido_painel(self):
+        """Fluxo de 1 clique no Painel de Controle: escolhe PDF, processa e já envia para a fila."""
+        arquivo = filedialog.askopenfilename(
+            title="Selecione o Relatório de Encargos em PDF",
+            filetypes=[("Arquivos PDF (*.pdf)", "*.pdf"), ("Todos os arquivos", "*.*")]
         )
-        messagebox.showinfo("Empresas Enviadas ao Robô", msg)
+        if not arquivo:
+            return
+        self.pdf_relatorio_path_var.set(arquivo)
+        self._processar_pdf_folha()
+        if self.empresas_folha_pdf:
+            self._gravar_empresas_na_fila(self.empresas_folha_pdf, mostrar_aviso=False, navegar_para_painel=False)
+
+    def _abrir_ultimo_relatorio(self):
+        """Abre no aplicativo padrão o último relatório Excel gerado para o módulo ativo."""
+        if self.portal_modulo_var.get() == "inss":
+            alvo = getattr(self, "ultimo_relatorio_inss", None)
+            if not alvo or not Path(alvo).exists():
+                pasta = settings.resolver_caminho(self.output_dir_var.get())
+                if pasta.exists():
+                    arqs = sorted(pasta.glob("Relatorio_INSS_DCTFWeb_*.xlsx"), key=lambda p: p.stat().st_mtime, reverse=True)
+                    alvo = arqs[0] if arqs else None
+            if alvo and Path(alvo).exists():
+                os.startfile(str(Path(alvo).resolve()))
+            else:
+                messagebox.showinfo("Relatório INSS", "Nenhum relatório INSS/DCTFWeb gerado ainda na pasta de saída.")
+            return
+        self._abrir_planilha_no_excel()
 
     def _salvar_folha_excel(self):
         empresas = self._coletar_empresas_editadas_folha()
@@ -2023,6 +2151,16 @@ class FGTSDigitalApp(ctk.CTk):
                 self.frame_opcoes_inss.grid()
             else:
                 self.frame_opcoes_inss.grid_remove()
+        if hasattr(self, "aba_ativa") and self.aba_ativa == "painel" and hasattr(self, "lbl_subtitulo_secao"):
+            self.lbl_subtitulo_secao.configure(
+                text=(
+                    "INSS / DCTFWeb • Conferência automática, EFD-Reinf e emissão de DARF em lote"
+                    if eh_inss
+                    else "FGTS Digital • Emissão de guias GFD (PIX) e conferência via Procuração Gov.br"
+                )
+            )
+        if hasattr(self, "card_kpi_cert"):
+            self._atualizar_cards_kpi()
 
     def _ao_selecionar_prazo_inss_ui(self, escolha: str):
         """Atualiza o modo de alerta de prazo da DCTFWeb ('dia_15' ou 'ultimo_dia_util')."""
@@ -2358,8 +2496,9 @@ class FGTSDigitalApp(ctk.CTk):
                     pd.DataFrame(resultados).to_excel(rel_path, index=False)
                     logger.warning(f"Planilha padrão estava aberta no Excel; salvo como: {rel_path.name}")
                 logger.info(f"Relatório INSS/DCTFWeb salvo em: {rel_path.name}")
+                self.ultimo_relatorio_inss = rel_path
 
-            sucessos = sum(1 for r in resultados if r["status"] in ("SUCESSO", "CONFERIDO_OK"))
+            sucessos = sum(1 for r in resultados if r["status"] in ("SUCESSO", "SUCESSO_COM_REINF", "CONFERIDO_OK"))
             pendentes_tx = sum(1 for r in resultados if r["status"] == "PENDENTE_TRANSMISSAO")
             divergencias = sum(1 for r in resultados if r["status"] == "DIVERGENCIA_VALOR")
             com_maed = sum(1 for r in resultados if r.get("tem_maed"))

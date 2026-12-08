@@ -232,7 +232,7 @@ class DCTFWebBot:
                 pg.locator(sel.LINK_DCTFWEB).first.click()
             self.dctf_page = nova_aba.value
             self.dctf_page.wait_for_load_state("domcontentloaded", timeout=25000)
-            time.sleep(1.5)
+            time.sleep(0.5)
         except Exception as exc:
             logger.error(f"Falha ao abrir a DCTFWeb a partir do e-CAC: {exc}")
             return False
@@ -246,12 +246,12 @@ class DCTFWebBot:
         """Aguarda o overlay #ImageProcessamento do UpdatePanel sumir após postback AJAX."""
         pg = self.dctf_page
         assert pg is not None
-        time.sleep(1.0)
+        time.sleep(0.25)
         try:
             pg.locator(sel.OVERLAY_PROCESSAMENTO).wait_for(state="hidden", timeout=timeout_ms)
         except Exception:
             pass
-        time.sleep(0.5)
+        time.sleep(0.15)
 
     def _garantir_outorgantes_habilitado(self) -> None:
         """Marca o checkbox 'Sou Procurador e desejo visualizar as declarações de meus outorgantes'."""
@@ -381,7 +381,10 @@ class DCTFWebBot:
                 btn_ok = pg.locator(".bootbox.modal.in button.btn-primary:visible, .modal.in button:has-text('OK'):visible").first
                 if btn_ok.count() > 0 and btn_ok.is_visible():
                     btn_ok.click()
-                    time.sleep(0.5)
+                    try:
+                        btn_ok.wait_for(state="hidden", timeout=1500)
+                    except Exception:
+                        time.sleep(0.15)
                 else:
                     break
             # Remove eventual backdrop residual
@@ -442,7 +445,7 @@ class DCTFWebBot:
         if not marcou:
             logger.warning(f"Checkbox '{alvo_id or chk_guia_id}' não encontrado na tela para emissão do DARF.")
             return None
-        time.sleep(0.4)
+        time.sleep(0.1)
         pasta_destino.mkdir(parents=True, exist_ok=True)
         destino = pasta_destino / nome_arquivo
 
