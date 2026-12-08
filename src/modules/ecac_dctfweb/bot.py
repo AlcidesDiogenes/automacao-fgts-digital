@@ -391,15 +391,19 @@ class DCTFWebBot:
         except Exception:
             pass
 
-    def _encontrar_chk_por_documento(self, doc_limpo: str) -> str:
-        """Localiza dinamicamente na tabela atual o id do checkbox _chkGuiaPagamento do documento."""
+    def _encontrar_linha_por_documento(self, doc_limpo: str) -> Optional[Dict[str, Any]]:
+        """Localiza dinamicamente na tabela atual a linha correspondente ao documento."""
         pg = self.dctf_page
         if pg is None:
-            return ""
+            return None
         linhas = self._extrair_linhas_tabela()
         cand = [ln for ln in linhas if documentos_equivalentes(ln["ni"], doc_limpo)]
         cand_geral = [ln for ln in cand if "geral" in (ln.get("categoria") or "").lower()]
-        esc = (cand_geral or cand or [None])[0]
+        return (cand_geral or cand or [None])[0]
+
+    def _encontrar_chk_por_documento(self, doc_limpo: str) -> str:
+        """Localiza dinamicamente na tabela atual o id do checkbox _chkGuiaPagamento do documento."""
+        esc = self._encontrar_linha_por_documento(doc_limpo)
         return esc.get("chk_guia_id", "") if esc else ""
 
     def _baixar_darf_linha(
@@ -497,17 +501,31 @@ class DCTFWebBot:
         self,
         btn_visualizar_id: str,
         emp: Dict[str, Any],
-    ) -> str:
+        doc_limpo: str = "",
+        competencia: str = "",
+    ) -> tuple:
         """
         Abre o 'Visualizar' (VinculacoesCompleta.aspx) para uma declaração divergente e cruza
-        rubrica por rubrica (Segurados, Patronal/RAT, Terceiros, IRRF Folha vs códigos extras).
+        rubrica por rubrica (Segurados, Patronal/RAT, Terceiros, IRRF Folha 0561-07 vs códigos extras).
+        Retorna (folha_bateu: bool, resumo: str).
         """
-        if not btn_visualizar_id or self.dctf_page is None:
-            return ""
+        if self.dctf_page is None:
+            return False, ""
         pg = self.dctf_page
         try:
+            alvo_vis = btn_visualizar_id
+            if doc_limpo:
+                linha_atual = self._encontrar_linha_por_documento(doc_limpo)
+                if (not linha_atual or not linha_atual.get("btn_visualizar_id")) and competencia:
+                    self._pesquisar_lote([doc_limpo], competencia)
+                    linha_atual = self._encontrar_linha_por_documento(doc_limpo)
+                if linha_atual and linha_atual.get("btn_visualizar_id"):
+                    alvo_vis = linha_atual["btn_visualizar_id"]
+            if not alvo_vis:
+                return False, ""
+
             with pg.expect_navigation(wait_until="domcontentloaded", timeout=25000):
-                pg.locator(f"#{btn_visualizar_id}").click()
+                pg.locator(f"#{alvo_vis}").click()
             time.sleep(0.8)
 
             linhas_vinc = pg.evaluate(
@@ -522,7 +540,8 @@ class DCTFWebBot:
             seg_portal = Decimal("0.00")
             pat_portal = Decimal("0.00")
             terc_portal = Decimal("0.00")
-            irrf_portal = Decimal("0.00")
+            irrf_total_portal = Decimal("0.00")
+            irrf_0561_portal: Optional[Decimal] = None
             extras = []
             for cols in linhas_vinc:
                 rotulo = (cols[1] if len(cols) > 1 else cols[0]).upper()
@@ -535,8 +554,10 @@ class DCTFWebBot:
                 elif "TOTAL CONTRIBUIÇÃO PARA OUTRAS ENTIDADES" in rotulo or "TOTAL CONTRIBUICAO PARA OUTRAS ENTIDADES" in rotulo:
                     terc_portal = val
                 elif rotulo.strip() == "TOTAL IRRF":
-                    irrf_portal = val
-                elif re.match(r"^\d{4}-\d{2}\b", rotulo) and not rotulo.startswith("0561-07") and not rotulo.startswith(("1082-", "1099-", "1138-", "1646-", "1170-", "1176-", "1181-", "1184-", "1191-", "1196-", "1200-")):
+                    irrf_total_portal = val
+                elif rotulo.startswith("0561-07"):
+                    irrf_0561_portal = (irrf_0561_portal or Decimal("0.00")) + val
+                elif re.match(r"^\d{4}-\d{2}\b", rotulo) and not rotulo.startswith(("1082-", "1099-", "1138-", "1646-", "1170-", "1176-", "1181-", "1184-", "1191-", "1196-", "1200-")):
                     if val > Decimal("0.00"):
                         extras.append(f"{rotulo[:45]}=R$ {val:.2f}")
 
@@ -544,23 +565,31 @@ class DCTFWebBot:
             f_pat = Decimal(str(emp.get("inss_empresa_rat", 0.0) or 0.0)).quantize(Decimal("0.01"))
             f_terc = Decimal(str(emp.get("inss_terceiros", 0.0) or 0.0)).quantize(Decimal("0.01"))
             f_irrf = Decimal(str(emp.get("irrf_folha", 0.0) or 0.0)).quantize(Decimal("0.01"))
+            irrf_folha_portal = irrf_0561_portal if irrf_0561_portal is not None else irrf_total_portal
+
+            folha_bateu = (
+                seg_portal == f_seg
+                and pat_portal == f_pat
+                and terc_portal == f_terc
+                and irrf_folha_portal == f_irrf
+            )
 
             partes = []
             for nome, f_v, p_v in (
                 ("Segurados", f_seg, seg_portal),
                 ("Patronal/RAT", f_pat, pat_portal),
                 ("Terceiros", f_terc, terc_portal),
-                ("IRRF", f_irrf, irrf_portal),
+                ("IRRF Folha (0561-07)", f_irrf, irrf_folha_portal),
             ):
                 d = p_v - f_v
                 if d != Decimal("0.00"):
                     partes.append(f"{nome}: Folha R$ {f_v:.2f} vs DCTF R$ {p_v:.2f} ({d:+.2f})")
             if extras:
-                partes.append("Códigos extras DCTF: " + ", ".join(extras))
-            return " | ".join(partes) if partes else "Totais por grupo conferidos no Visualizar."
+                partes.append("Códigos extras DCTF (Reinf/outros): " + ", ".join(extras))
+            return folha_bateu, (" | ".join(partes) if partes else "Totais por grupo conferidos no Visualizar.")
         except Exception as exc:
             logger.warning(f"Não foi possível detalhar Visualizar: {exc}")
-            return ""
+            return False, ""
         finally:
             try:
                 pg.goto(sel.URL_DCTFWEB_LISTA, wait_until="domcontentloaded", timeout=25000)
@@ -730,14 +759,52 @@ class DCTFWebBot:
                 if on_progresso:
                     on_progresso(processadas, total, res)
 
-            # Detalha as divergências somente ao fim do lote para não resetar a tabela antes dos downloads
+            # Detalha as divergências ao fim do lote; se INSS + IRRF 0561-07 da folha baterem no centavo, libera DARF
             for res_div, emp_div, esc_div, v_esp, v_port, diff in divergentes_lote:
                 if evento_parar and evento_parar.is_set():
                     break
+                doc_div = limpar_documento(emp_div.get("documento_limpo") or emp_div.get("cnpj") or emp_div.get("documento") or "")
+                folha_bateu = False
                 cruzamento = ""
                 if esc_div.get("btn_visualizar_id"):
-                    cruzamento = self._cruzar_rubricas_visualizar(esc_div["btn_visualizar_id"], emp_div)
+                    folha_bateu, cruzamento = self._cruzar_rubricas_visualizar(
+                        esc_div["btn_visualizar_id"],
+                        emp_div,
+                        doc_limpo=doc_div,
+                        competencia=competencia,
+                    )
                 res_div["cruzamento_detalhado"] = cruzamento
+
+                if folha_bateu:
+                    doc_div = limpar_documento(emp_div.get("documento_limpo") or emp_div.get("cnpj") or emp_div.get("documento") or "")
+                    razao_div = emp_div.get("razao_social") or res_div["cnpj"]
+                    if not apenas_conferir and v_port > Decimal("0.00") and esc_div.get("chk_guia_id"):
+                        pasta_emp = self.output_base_dir / comp_pasta / f"{doc_div}_{sanitizar_nome_arquivo(razao_div)}"
+                        nome_darf = f"DARF INSS - {comp_arquivo}.pdf"
+                        caminho_darf = self._baixar_darf_linha(
+                            esc_div["chk_guia_id"],
+                            pasta_emp,
+                            nome_darf,
+                            doc_limpo=doc_div,
+                            competencia=competencia,
+                        )
+                        if baixar_recibo and esc_div.get("btn_recibo_id"):
+                            self._baixar_pdf_botao(esc_div["btn_recibo_id"], pasta_emp, f"Recibo DCTFWeb - {comp_arquivo}.pdf")
+                        if caminho_darf:
+                            res_div["guia_baixada"] = str(caminho_darf)
+                            res_div["status"] = "SUCESSO"
+                            res_div["detalhes"] = (
+                                f"DARF emitido (R$ {v_port:.2f} — INSS + IRRF Folha conferidos no centavo; "
+                                f"{cruzamento}). {res_div['alerta_prazo']}"
+                            )
+                            logger.info(f"[SUCESSO_COM_REINF] {res_div['cnpj']} ({razao_div}) -> {res_div['detalhes']}")
+                            continue
+                    else:
+                        res_div["status"] = "CONFERIDO_OK"
+                        res_div["detalhes"] = f"INSS + IRRF Folha conferidos no centavo ({cruzamento}). {res_div['alerta_prazo']}"
+                        logger.info(f"[CONFERIDO_COM_REINF] {res_div['cnpj']} ({razao_div}) -> {res_div['detalhes']}")
+                        continue
+
                 if cruzamento:
                     res_div["detalhes"] = f"{res_div['detalhes']} | Cruzamento: {cruzamento}"
                 logger.warning(
