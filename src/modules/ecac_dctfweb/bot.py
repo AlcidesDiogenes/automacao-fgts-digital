@@ -144,8 +144,10 @@ class DCTFWebBot:
                 url_atual = (pg.url or "").lower()
                 if "sso.acesso.gov.br" in url_atual and not clicou_cert:
                     try:
+                        pg.wait_for_load_state("domcontentloaded", timeout=15000)
+                        time.sleep(2.5)
                         btn_cert = pg.locator(sel.BTN_GOVBR_CERTIFICADO).first
-                        if btn_cert.is_visible(timeout=1500):
+                        if btn_cert.is_visible(timeout=3000):
                             logger.info("Clicando em 'Seu certificado digital' no Gov.br...")
                             btn_cert.click()
                             clicou_cert = True
