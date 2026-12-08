@@ -372,33 +372,44 @@ class DCTFWebBot:
         """Marca apenas o checkbox da linha informada e baixa o DARF via 'Emitir Guia em Lote'."""
         pg = self.dctf_page
         assert pg is not None
-        # Desmarca eventuais checkboxes anteriores e marca só o atual
-        pg.evaluate(
+        marcou = pg.evaluate(
             """(alvoId) => {
+                let achou = false;
                 for (const chk of document.querySelectorAll('input[id$="_chkGuiaPagamento"]')) {
                     const marcar = chk.id === alvoId;
+                    if (marcar) achou = true;
                     if (chk.checked !== marcar) chk.click();
                 }
+                return achou;
             }""",
             chk_guia_id,
         )
-        time.sleep(0.3)
+        if not marcou:
+            logger.warning(f"Checkbox '{chk_guia_id}' não encontrado na tela para emissão do DARF.")
+            return None
+        time.sleep(0.4)
         pasta_destino.mkdir(parents=True, exist_ok=True)
         destino = pasta_destino / nome_arquivo
 
-        with pg.expect_download(timeout=30000) as dl_info:
-            pg.locator(sel.BTN_EMITIR_GUIA_LOTE).click(no_wait_after=True)
-        download = dl_info.value
-        download.save_as(str(destino))
-
-        # Desmarca para manter tela limpa
-        pg.evaluate(
-            """(alvoId) => {
-                const chk = document.getElementById(alvoId);
-                if (chk && chk.checked) chk.click();
-            }""",
-            chk_guia_id,
-        )
+        try:
+            with pg.expect_download(timeout=30000) as dl_info:
+                pg.locator(sel.BTN_EMITIR_GUIA_LOTE).click(no_wait_after=True)
+            download = dl_info.value
+            download.save_as(str(destino))
+        except Exception as exc:
+            logger.error(f"Falha ao baixar DARF ({nome_arquivo}): {exc}")
+            return None
+        finally:
+            try:
+                pg.evaluate(
+                    """(alvoId) => {
+                        const chk = document.getElementById(alvoId);
+                        if (chk && chk.checked) chk.click();
+                    }""",
+                    chk_guia_id,
+                )
+            except Exception:
+                pass
         return destino if destino.exists() else None
 
     def _baixar_pdf_botao(self, btn_id: str, pasta_destino: Path, nome_arquivo: str) -> Optional[Path]:
@@ -531,6 +542,7 @@ class DCTFWebBot:
             docs_lote = [limpar_documento(e.get("documento_limpo") or e.get("cnpj") or e.get("documento") or "") for e in lote]
             linhas = self._pesquisar_lote(docs_lote, competencia)
 
+            divergentes_lote: List[tuple] = []
             for emp in lote:
                 if evento_parar and evento_parar.is_set():
                     break
@@ -607,22 +619,11 @@ class DCTFWebBot:
                     elif valor_esperado is not None and saldo_portal != valor_esperado:
                         diff = saldo_portal - valor_esperado
                         res["status"] = "DIVERGENCIA_VALOR"
-                        cruzamento = ""
-                        if escolhida.get("btn_visualizar_id"):
-                            cruzamento = self._cruzar_rubricas_visualizar(escolhida["btn_visualizar_id"], emp)
-                        res["cruzamento_detalhado"] = cruzamento
                         res["detalhes"] = (
                             f"Divergência Folha (R$ {valor_esperado:.2f}) vs DCTFWeb (R$ {saldo_portal:.2f}) | "
                             f"Dif: R$ {diff:+.2f} | Origem: {escolhida['origem']}"
-                            + (f" | Cruzamento: {cruzamento}" if cruzamento else "")
                         )
-                        logger.warning(
-                            f"[DIVERGENCIA] {doc_fmt} ({razao}) -> Folha=R$ {valor_esperado:.2f} "
-                            f"[Seg={emp.get('inss_segurados', 0):.2f}, Pat={emp.get('inss_empresa_rat', 0):.2f}, "
-                            f"Terc={emp.get('inss_terceiros', 0):.2f}, IRRF={emp.get('irrf_folha', 0):.2f}] "
-                            f"vs DCTFWeb=R$ {saldo_portal:.2f} ({escolhida['origem']}) | Dif={diff:+.2f}"
-                            + (f" | {cruzamento}" if cruzamento else "")
-                        )
+                        divergentes_lote.append((res, emp, escolhida, valor_esperado, saldo_portal, diff))
                     elif apenas_conferir:
                         res["status"] = "CONFERIDO_OK"
                         res["detalhes"] = f"Conferido no centavo (R$ {saldo_portal:.2f}). {prazo_info['alerta_texto']}"
@@ -654,6 +655,24 @@ class DCTFWebBot:
                 processadas += 1
                 if on_progresso:
                     on_progresso(processadas, total, res)
+
+            # Detalha as divergências somente ao fim do lote para não resetar a tabela antes dos downloads
+            for res_div, emp_div, esc_div, v_esp, v_port, diff in divergentes_lote:
+                if evento_parar and evento_parar.is_set():
+                    break
+                cruzamento = ""
+                if esc_div.get("btn_visualizar_id"):
+                    cruzamento = self._cruzar_rubricas_visualizar(esc_div["btn_visualizar_id"], emp_div)
+                res_div["cruzamento_detalhado"] = cruzamento
+                if cruzamento:
+                    res_div["detalhes"] = f"{res_div['detalhes']} | Cruzamento: {cruzamento}"
+                logger.warning(
+                    f"[DIVERGENCIA] {res_div['cnpj']} ({res_div['razao_social']}) -> Folha=R$ {v_esp:.2f} "
+                    f"[Seg={emp_div.get('inss_segurados', 0):.2f}, Pat={emp_div.get('inss_empresa_rat', 0):.2f}, "
+                    f"Terc={emp_div.get('inss_terceiros', 0):.2f}, IRRF={emp_div.get('irrf_folha', 0):.2f}] "
+                    f"vs DCTFWeb=R$ {v_port:.2f} ({esc_div['origem']}) | Dif={diff:+.2f}"
+                    + (f" | {cruzamento}" if cruzamento else "")
+                )
 
         if sair_ao_final:
             self.sair_com_seguranca()
