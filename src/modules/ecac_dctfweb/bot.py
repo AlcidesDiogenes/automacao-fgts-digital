@@ -246,12 +246,15 @@ class DCTFWebBot:
         """Aguarda o overlay #ImageProcessamento do UpdatePanel sumir após postback AJAX."""
         pg = self.dctf_page
         assert pg is not None
-        time.sleep(0.25)
+        try:
+            pg.locator(sel.OVERLAY_PROCESSAMENTO).wait_for(state="visible", timeout=1000)
+        except Exception:
+            pass
         try:
             pg.locator(sel.OVERLAY_PROCESSAMENTO).wait_for(state="hidden", timeout=timeout_ms)
         except Exception:
             pass
-        time.sleep(0.15)
+        time.sleep(0.25)
 
     def _garantir_outorgantes_habilitado(self) -> None:
         """Marca o checkbox 'Sou Procurador e desejo visualizar as declarações de meus outorgantes'."""
@@ -427,8 +430,17 @@ class DCTFWebBot:
 
         alvo_id = self._encontrar_chk_por_documento(doc_limpo) if doc_limpo else chk_guia_id
         if not alvo_id and doc_limpo and competencia:
-            self._pesquisar_lote([doc_limpo], competencia)
-            alvo_id = self._encontrar_chk_por_documento(doc_limpo)
+            for tentativa_busca in range(2):
+                self._pesquisar_lote([doc_limpo], competencia)
+                alvo_id = self._encontrar_chk_por_documento(doc_limpo)
+                if alvo_id:
+                    break
+                time.sleep(0.4)
+
+        id_final = alvo_id if doc_limpo else chk_guia_id
+        if not id_final:
+            logger.warning(f"Checkbox de guia em lote não encontrado/disponível na DCTFWeb para {doc_limpo or chk_guia_id}.")
+            return None
 
         marcou = pg.evaluate(
             """(idAlvo) => {
@@ -440,10 +452,10 @@ class DCTFWebBot:
                 }
                 return achou;
             }""",
-            alvo_id or chk_guia_id,
+            id_final,
         )
         if not marcou:
-            logger.warning(f"Checkbox '{alvo_id or chk_guia_id}' não encontrado na tela para emissão do DARF.")
+            logger.warning(f"Checkbox '{id_final}' não encontrado na tela para emissão do DARF.")
             return None
         time.sleep(0.1)
         pasta_destino.mkdir(parents=True, exist_ok=True)

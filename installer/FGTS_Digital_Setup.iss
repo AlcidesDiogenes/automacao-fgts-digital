@@ -2,7 +2,7 @@
 ; Sistema: Automações de Encargos (FGTS Digital + INSS / e-CAC)
 
 #define MyAppName "Automações de Encargos (FGTS + INSS)"
-#define MyAppVersion "1.0.3"
+#define MyAppVersion "1.0.4"
 #define MyAppPublisher "Alcides Diógenes"
 #define MyAppURL "https://github.com/AlcidesDiogenes/automacao-fgts-digital"
 #define MyAppExeName "Automacoes_Encargos.exe"
@@ -21,7 +21,7 @@ DefaultDirName={autopf}\Automacoes de Encargos
 DefaultGroupName={#MyAppName}
 AllowNoIcons=yes
 OutputDir=..\dist_installer
-OutputBaseFilename=Automacoes_Encargos_Instalador_v1.0.3
+OutputBaseFilename=Automacoes_Encargos_Instalador_v1.0.4
 SetupIconFile=..\assets\icon.ico
 WizardImageFile=..\assets\wizard_welcome.bmp
 WizardSmallImageFile=..\assets\wizard_header.bmp

@@ -204,3 +204,57 @@ def test_dctfweb_bot_processar_lote_travas_e_emissao(tmp_path: Path):
     assert resultados[2]["status"] == "PENDENTE_TRANSMISSAO"
     # Só baixou DARF para a empresa que bateu e estava Ativa
     bot._baixar_darf_linha.assert_called_once()
+
+
+def test_gerar_relatorio_inss_colunas_autoajustadas_e_conferencia(tmp_path):
+    import openpyxl
+    from src.core.excel_manager import ExcelManager
+
+    resultados = [
+        {
+            "cnpj": "11.222.333/0001-81",
+            "razao_social": "EMPRESA EXEMPLO COM NOME BEM LONGO LTDA",
+            "competencia": "11/2026",
+            "valor_folha": 1000.0,
+            "valor_portal": 1000.0,
+            "situacao_dctf": "Ativa",
+            "data_transmissao": "08/12/2026",
+            "origem": "eSocial",
+            "tem_reinf": "Não",
+            "tem_maed": False,
+            "alerta_prazo": "Transmitida no prazo",
+            "status": "SUCESSO",
+            "detalhes": "Conferido no centavo",
+            "guia_baixada": "DARF.pdf",
+        },
+        {
+            "cnpj": "22.333.444/0001-92",
+            "razao_social": "EMPRESA DIVERGENTE LTDA",
+            "competencia": "11/2026",
+            "valor_folha": 500.0,
+            "valor_portal": 518.16,
+            "situacao_dctf": "Ativa",
+            "data_transmissao": "08/12/2026",
+            "origem": "eSocial, REINF RET",
+            "tem_reinf": "Sim",
+            "tem_maed": False,
+            "alerta_prazo": "Transmitida no prazo",
+            "status": "DIVERGENCIA_VALOR",
+            "detalhes": "Divergência Folha vs DCTFWeb",
+            "guia_baixada": "",
+        },
+    ]
+
+    arq = ExcelManager.gerar_relatorio_inss(resultados, tmp_path / "Relatorio_INSS.xlsx")
+    assert arq.exists()
+
+    wb = openpyxl.load_workbook(arq)
+    ws = wb.active
+    headers = [ws.cell(row=1, column=i).value for i in range(1, ws.max_column + 1)]
+    idx_portal = headers.index("Valor Portal")
+    assert headers[idx_portal + 1] == "Conferência Valores"
+    assert ws.cell(row=2, column=idx_portal + 2).value == "OK (Conferido)"
+    assert ws.cell(row=3, column=idx_portal + 2).value == "Divergente"
+    # Nenhuma coluna deve ficar imprensada (< 14)
+    for col_letter, dim in ws.column_dimensions.items():
+        assert dim.width >= 14

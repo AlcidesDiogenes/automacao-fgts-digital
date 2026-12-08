@@ -2485,17 +2485,9 @@ class FGTSDigitalApp(ctk.CTk):
 
             rel_path = None
             if resultados:
-                import pandas as pd
                 output_dir.mkdir(parents=True, exist_ok=True)
-                rel_path = output_dir / f"Relatorio_INSS_DCTFWeb_{competencia.replace('/', '-')}.xlsx"
-                try:
-                    pd.DataFrame(resultados).to_excel(rel_path, index=False)
-                except PermissionError:
-                    ts = datetime.now().strftime("%H%M%S")
-                    rel_path = output_dir / f"Relatorio_INSS_DCTFWeb_{competencia.replace('/', '-')}_{ts}.xlsx"
-                    pd.DataFrame(resultados).to_excel(rel_path, index=False)
-                    logger.warning(f"Planilha padrão estava aberta no Excel; salvo como: {rel_path.name}")
-                logger.info(f"Relatório INSS/DCTFWeb salvo em: {rel_path.name}")
+                rel_base = output_dir / f"Relatorio_INSS_DCTFWeb_{competencia.replace('/', '-')}.xlsx"
+                rel_path = ExcelManager.gerar_relatorio_inss(resultados, rel_base)
                 self.ultimo_relatorio_inss = rel_path
 
             sucessos = sum(1 for r in resultados if r["status"] in ("SUCESSO", "SUCESSO_COM_REINF", "CONFERIDO_OK"))

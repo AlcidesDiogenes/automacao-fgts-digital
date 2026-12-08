@@ -369,3 +369,149 @@ class ExcelManager:
         wb.save(arquivo_path)
         logger.warning(f"Planilha de FGTS vencidos/em aberto gerada: {arquivo_path}")
         return arquivo_path
+
+    @staticmethod
+    def gerar_relatorio_inss(
+        resultados: List[Dict[str, Any]],
+        arquivo_path: Path,
+    ) -> Path:
+        """
+        Gera o relatório executivo INSS / DCTFWeb em Excel (.xlsx) com colunas autoajustadas,
+        formatação monetária, coluna 'Conferência Valores' logo após 'Valor Portal' e fallback
+        em caso de arquivo aberto no Excel.
+        """
+        arquivo_path.parent.mkdir(parents=True, exist_ok=True)
+
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "INSS DCTFWeb"
+        ws.freeze_panes = "A2"
+
+        headers = [
+            "CNPJ / CPF",
+            "Razão Social",
+            "Competência",
+            "Valor Folha",
+            "Valor Portal",
+            "Conferência Valores",
+            "Situação DCTF",
+            "Data Transmissão",
+            "Origem",
+            "Tem Reinf",
+            "Tem MAED",
+            "Alerta Prazo",
+            "Status",
+            "Detalhes",
+            "Guia Baixada",
+            "Cruzamento Detalhado",
+        ]
+        ws.append(headers)
+
+        header_fill = PatternFill(start_color="1F497D", end_color="1F497D", fill_type="solid")
+        header_font = Font(color="FFFFFF", bold=True, size=11)
+        thin_border = Border(
+            left=Side(style="thin", color="D9D9D9"),
+            right=Side(style="thin", color="D9D9D9"),
+            top=Side(style="thin", color="D9D9D9"),
+            bottom=Side(style="thin", color="D9D9D9"),
+        )
+        fill_sucesso = PatternFill(start_color="DCFCE7", end_color="DCFCE7", fill_type="solid")
+        font_sucesso = Font(color="166534", bold=True)
+        fill_aviso = PatternFill(start_color="FEF3C7", end_color="FEF3C7", fill_type="solid")
+        font_aviso = Font(color="92400E", bold=True)
+        fill_erro = PatternFill(start_color="FEE2E2", end_color="FEE2E2", fill_type="solid")
+        font_erro = Font(color="991B1B", bold=True)
+
+        ws.row_dimensions[1].height = 26
+        for col_idx in range(1, len(headers) + 1):
+            cell = ws.cell(row=1, column=col_idx)
+            cell.fill = header_fill
+            cell.font = header_font
+            cell.alignment = Alignment(horizontal="center", vertical="center")
+            cell.border = thin_border
+
+        for item in resultados:
+            st = str(item.get("status") or "")
+            conf = item.get("conferencia_valores")
+            if not conf:
+                if st in ("SUCESSO", "CONFERIDO_OK"):
+                    conf = "OK (Conferido)"
+                elif st == "SUCESSO_COM_REINF":
+                    conf = "OK (Folha confere + Reinf)"
+                elif st == "DIVERGENCIA_VALOR":
+                    conf = "Divergente"
+                else:
+                    conf = "Não conferido"
+
+            val_folha = float(item.get("valor_folha") or 0.0)
+            val_portal = float(item.get("valor_portal") or 0.0)
+            row_data = [
+                item.get("cnpj", ""),
+                item.get("razao_social", ""),
+                item.get("competencia", ""),
+                val_folha,
+                val_portal,
+                conf,
+                item.get("situacao_dctf", ""),
+                item.get("data_transmissao", ""),
+                item.get("origem", ""),
+                item.get("tem_reinf", "Não"),
+                "Sim" if item.get("tem_maed") else "Não",
+                item.get("alerta_prazo", ""),
+                st,
+                item.get("detalhes", ""),
+                item.get("guia_baixada", ""),
+                item.get("cruzamento_detalhado", ""),
+            ]
+            ws.append(row_data)
+            r_idx = ws.max_row
+            for c_idx in range(1, len(headers) + 1):
+                c = ws.cell(row=r_idx, column=c_idx)
+                c.border = thin_border
+                c.alignment = Alignment(vertical="center", wrap_text=(c_idx in (14, 16)))
+
+            ws.cell(row=r_idx, column=4).number_format = "R$ #,##0.00"
+            ws.cell(row=r_idx, column=5).number_format = "R$ #,##0.00"
+
+            conf_cell = ws.cell(row=r_idx, column=6)
+            if conf.startswith("OK"):
+                conf_cell.fill = fill_sucesso
+                conf_cell.font = font_sucesso
+            elif "Divergente" in conf:
+                conf_cell.fill = fill_erro
+                conf_cell.font = font_erro
+            else:
+                conf_cell.fill = fill_aviso
+                conf_cell.font = font_aviso
+
+            st_cell = ws.cell(row=r_idx, column=13)
+            if st in ("SUCESSO", "SUCESSO_COM_REINF", "CONFERIDO_OK"):
+                st_cell.fill = fill_sucesso
+                st_cell.font = font_sucesso
+            elif st in ("PENDENTE_TRANSMISSAO", "NAO_ENCONTRADA"):
+                st_cell.fill = fill_aviso
+                st_cell.font = font_aviso
+            else:
+                st_cell.fill = fill_erro
+                st_cell.font = font_erro
+
+        ws.auto_filter.ref = f"A1:{get_column_letter(len(headers))}{ws.max_row}"
+
+        for col in ws.columns:
+            col_idx = col[0].column
+            col_letter = get_column_letter(col_idx)
+            max_len = max(len(str(cell.value or "")) for cell in col)
+            limite_max = 65 if col_idx in (2, 14, 15) else 45
+            ws.column_dimensions[col_letter].width = min(max(max_len + 4, 14), limite_max)
+
+        destino_final = arquivo_path
+        try:
+            wb.save(destino_final)
+        except PermissionError:
+            ts = datetime.now().strftime("%H%M%S")
+            destino_final = arquivo_path.with_name(f"{arquivo_path.stem}_{ts}{arquivo_path.suffix}")
+            wb.save(destino_final)
+            logger.warning(f"Planilha padrão estava aberta no Excel; salvo como: {destino_final.name}")
+
+        logger.info(f"Relatório INSS/DCTFWeb salvo em: {destino_final.name}")
+        return destino_final
