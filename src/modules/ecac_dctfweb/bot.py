@@ -590,6 +590,7 @@ class DCTFWebBot:
             )
 
             partes = []
+            itens_estruturados: List[Dict[str, Any]] = []
             for nome, f_v, p_v in (
                 ("Segurados", f_seg, seg_portal),
                 ("Patronal/RAT", f_pat, pat_portal),
@@ -597,13 +598,36 @@ class DCTFWebBot:
                 ("IRRF Folha (0561-07)", f_irrf, irrf_folha_portal),
             ):
                 d = p_v - f_v
+                itens_estruturados.append({
+                    "grupo": nome,
+                    "origem": "Folha x DCTFWeb",
+                    "valor_folha": float(f_v),
+                    "valor_portal": float(p_v),
+                    "diferenca": float(d),
+                    "situacao": "OK (Bateu)" if d == Decimal("0.00") else "Divergente",
+                })
                 if d != Decimal("0.00"):
                     partes.append(f"{nome}: Folha R$ {f_v:.2f} vs DCTF R$ {p_v:.2f} ({d:+.2f})")
+            for rotulo, val in (
+                [(r["rotulo"], Decimal(str(r["valor_centavos"])) / Decimal("100")) for r in rubricas]
+            ):
+                if re.match(r"^\d{4}-\d{2}\b", rotulo) and not rotulo.startswith(("1082-", "1099-", "1138-", "1646-", "1170-", "1176-", "1181-", "1184-", "1191-", "1196-", "1200-")):
+                    if val > Decimal("0.00"):
+                        itens_estruturados.append({
+                            "grupo": rotulo[:65],
+                            "origem": "Extra DCTFWeb / Reinf",
+                            "valor_folha": 0.0,
+                            "valor_portal": float(val),
+                            "diferenca": float(val),
+                            "situacao": "Extra Reinf / Outros",
+                        })
             if extras:
                 partes.append("Códigos extras DCTF (Reinf/outros): " + ", ".join(extras))
+            self._ultimo_cruzamento_itens = itens_estruturados
             return folha_bateu, (" | ".join(partes) if partes else "Totais por grupo conferidos no Visualizar.")
         except Exception as exc:
             logger.warning(f"Não foi possível detalhar Visualizar: {exc}")
+            self._ultimo_cruzamento_itens = []
             return False, ""
         finally:
             try:
@@ -783,6 +807,7 @@ class DCTFWebBot:
                 doc_div = limpar_documento(emp_div.get("documento_limpo") or emp_div.get("cnpj") or emp_div.get("documento") or "")
                 folha_bateu = False
                 cruzamento = ""
+                self._ultimo_cruzamento_itens = []
                 if esc_div.get("btn_visualizar_id"):
                     folha_bateu, cruzamento = self._cruzar_rubricas_visualizar(
                         esc_div["btn_visualizar_id"],
@@ -791,6 +816,7 @@ class DCTFWebBot:
                         competencia=competencia,
                     )
                 res_div["cruzamento_detalhado"] = cruzamento
+                res_div["cruzamento_itens"] = list(getattr(self, "_ultimo_cruzamento_itens", []))
 
                 if folha_bateu:
                     doc_div = limpar_documento(emp_div.get("documento_limpo") or emp_div.get("cnpj") or emp_div.get("documento") or "")

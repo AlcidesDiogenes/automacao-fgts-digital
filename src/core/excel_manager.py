@@ -376,15 +376,15 @@ class ExcelManager:
         arquivo_path: Path,
     ) -> Path:
         """
-        Gera o relatório executivo INSS / DCTFWeb em Excel (.xlsx) com colunas autoajustadas,
-        formatação monetária, coluna 'Conferência Valores' logo após 'Valor Portal' e fallback
-        em caso de arquivo aberto no Excel.
+        Gera o relatório executivo INSS / DCTFWeb em Excel (.xlsx) com duas abas:
+        1) 'Resumo Empresas': visão limpa, 1 linha por empresa, colunas autoajustadas e coluna 'Conferência Valores' logo após 'Valor Portal'.
+        2) 'Cruzamento por Rubrica': detalhamento linha por linha (código por código) para identificar exatamente o que bateu ou divergiu.
         """
         arquivo_path.parent.mkdir(parents=True, exist_ok=True)
 
         wb = Workbook()
         ws = wb.active
-        ws.title = "INSS DCTFWeb"
+        ws.title = "Resumo Empresas"
         ws.freeze_panes = "A2"
 
         headers = [
@@ -401,9 +401,8 @@ class ExcelManager:
             "Tem MAED",
             "Alerta Prazo",
             "Status",
-            "Detalhes",
+            "Resumo",
             "Guia Baixada",
-            "Cruzamento Detalhado",
         ]
         ws.append(headers)
 
@@ -430,6 +429,8 @@ class ExcelManager:
             cell.alignment = Alignment(horizontal="center", vertical="center")
             cell.border = thin_border
 
+        linhas_cruzamento: List[List[Any]] = []
+
         for item in resultados:
             st = str(item.get("status") or "")
             conf = item.get("conferencia_valores")
@@ -445,6 +446,17 @@ class ExcelManager:
 
             val_folha = float(item.get("valor_folha") or 0.0)
             val_portal = float(item.get("valor_portal") or 0.0)
+
+            # Mantém o resumo da Aba 1 enxuto, jogando o cruzamento detalhado para a Aba 2
+            detalhe_bruto = str(item.get("detalhes") or "")
+            if "| Cruzamento:" in detalhe_bruto:
+                resumo_curto = detalhe_bruto.split("| Cruzamento:")[0].strip() + " (ver aba Cruzamento por Rubrica)"
+            else:
+                resumo_curto = detalhe_bruto
+
+            guia_raw = str(item.get("guia_baixada") or "")
+            guia_nome = Path(guia_raw).name if guia_raw else ""
+
             row_data = [
                 item.get("cnpj", ""),
                 item.get("razao_social", ""),
@@ -459,16 +471,16 @@ class ExcelManager:
                 "Sim" if item.get("tem_maed") else "Não",
                 item.get("alerta_prazo", ""),
                 st,
-                item.get("detalhes", ""),
-                item.get("guia_baixada", ""),
-                item.get("cruzamento_detalhado", ""),
+                resumo_curto,
+                guia_nome,
             ]
             ws.append(row_data)
             r_idx = ws.max_row
+            ws.row_dimensions[r_idx].height = 22
             for c_idx in range(1, len(headers) + 1):
                 c = ws.cell(row=r_idx, column=c_idx)
                 c.border = thin_border
-                c.alignment = Alignment(vertical="center", wrap_text=(c_idx in (14, 16)))
+                c.alignment = Alignment(vertical="center")
 
             ws.cell(row=r_idx, column=4).number_format = "R$ #,##0.00"
             ws.cell(row=r_idx, column=5).number_format = "R$ #,##0.00"
@@ -495,14 +507,101 @@ class ExcelManager:
                 st_cell.fill = fill_erro
                 st_cell.font = font_erro
 
-        ws.auto_filter.ref = f"A1:{get_column_letter(len(headers))}{ws.max_row}"
+            # Coleta itens linha por linha para a Aba 2
+            itens_emp = item.get("cruzamento_itens") or []
+            if itens_emp:
+                for sub in itens_emp:
+                    linhas_cruzamento.append([
+                        item.get("cnpj", ""),
+                        item.get("razao_social", ""),
+                        sub.get("grupo", ""),
+                        sub.get("origem", ""),
+                        float(sub.get("valor_folha") or 0.0),
+                        float(sub.get("valor_portal") or 0.0),
+                        float(sub.get("diferenca") or 0.0),
+                        sub.get("situacao", ""),
+                    ])
+            elif conf.startswith("OK"):
+                linhas_cruzamento.append([
+                    item.get("cnpj", ""),
+                    item.get("razao_social", ""),
+                    "Total Geral (Folha x DCTFWeb)",
+                    "Folha x DCTFWeb",
+                    val_folha,
+                    val_portal,
+                    val_portal - val_folha,
+                    "OK (Bateu)",
+                ])
+            elif item.get("cruzamento_detalhado"):
+                for parte in str(item.get("cruzamento_detalhado")).split("|"):
+                    linhas_cruzamento.append([
+                        item.get("cnpj", ""),
+                        item.get("razao_social", ""),
+                        parte.strip(),
+                        "DCTFWeb",
+                        val_folha,
+                        val_portal,
+                        val_portal - val_folha,
+                        "Divergente",
+                    ])
 
+        ws.auto_filter.ref = f"A1:{get_column_letter(len(headers))}{ws.max_row}"
         for col in ws.columns:
             col_idx = col[0].column
             col_letter = get_column_letter(col_idx)
             max_len = max(len(str(cell.value or "")) for cell in col)
-            limite_max = 65 if col_idx in (2, 14, 15) else 45
-            ws.column_dimensions[col_letter].width = min(max(max_len + 4, 14), limite_max)
+            ws.column_dimensions[col_letter].width = min(max(max_len + 4, 14), 55)
+
+        # Aba 2: Cruzamento por Rubrica (linha por linha)
+        ws2 = wb.create_sheet(title="Cruzamento por Rubrica")
+        ws2.freeze_panes = "A2"
+        headers2 = [
+            "CNPJ / CPF",
+            "Razão Social",
+            "Grupo / Código",
+            "Origem",
+            "Valor Folha",
+            "Valor DCTFWeb",
+            "Diferença",
+            "Situação",
+        ]
+        ws2.append(headers2)
+        ws2.row_dimensions[1].height = 26
+        for col_idx in range(1, len(headers2) + 1):
+            cell = ws2.cell(row=1, column=col_idx)
+            cell.fill = header_fill
+            cell.font = header_font
+            cell.alignment = Alignment(horizontal="center", vertical="center")
+            cell.border = thin_border
+
+        for row2 in linhas_cruzamento:
+            ws2.append(row2)
+            r2 = ws2.max_row
+            ws2.row_dimensions[r2].height = 22
+            for c_idx in range(1, len(headers2) + 1):
+                c = ws2.cell(row=r2, column=c_idx)
+                c.border = thin_border
+                c.alignment = Alignment(vertical="center")
+            for c_idx in (5, 6, 7):
+                ws2.cell(row=r2, column=c_idx).number_format = "R$ #,##0.00"
+            sit_cell = ws2.cell(row=r2, column=8)
+            sit_txt = str(row2[7] or "")
+            if sit_txt.startswith("OK"):
+                sit_cell.fill = fill_sucesso
+                sit_cell.font = font_sucesso
+            elif "Divergente" in sit_txt:
+                sit_cell.fill = fill_erro
+                sit_cell.font = font_erro
+            else:
+                sit_cell.fill = fill_aviso
+                sit_cell.font = font_aviso
+
+        ws2.auto_filter.ref = f"A1:{get_column_letter(len(headers2))}{ws2.max_row}"
+        for col in ws2.columns:
+            col_idx = col[0].column
+            col_letter = get_column_letter(col_idx)
+            max_len = max(len(str(cell.value or "")) for cell in col)
+            ws2.column_dimensions[col_letter].width = min(max(max_len + 4, 15), 58)
 
         destino_final = arquivo_path
         try:

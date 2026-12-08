@@ -240,8 +240,26 @@ def test_gerar_relatorio_inss_colunas_autoajustadas_e_conferencia(tmp_path):
             "tem_maed": False,
             "alerta_prazo": "Transmitida no prazo",
             "status": "DIVERGENCIA_VALOR",
-            "detalhes": "Divergência Folha vs DCTFWeb",
+            "detalhes": "Divergência Folha vs DCTFWeb | Cruzamento: IRRF Folha",
             "guia_baixada": "",
+            "cruzamento_itens": [
+                {
+                    "grupo": "Segurados",
+                    "origem": "Folha x DCTFWeb",
+                    "valor_folha": 500.0,
+                    "valor_portal": 500.0,
+                    "diferenca": 0.0,
+                    "situacao": "OK (Bateu)",
+                },
+                {
+                    "grupo": "1708-06 IRRF PJ",
+                    "origem": "Extra DCTFWeb / Reinf",
+                    "valor_folha": 0.0,
+                    "valor_portal": 18.16,
+                    "diferenca": 18.16,
+                    "situacao": "Extra Reinf / Outros",
+                },
+            ],
         },
     ]
 
@@ -249,7 +267,8 @@ def test_gerar_relatorio_inss_colunas_autoajustadas_e_conferencia(tmp_path):
     assert arq.exists()
 
     wb = openpyxl.load_workbook(arq)
-    ws = wb.active
+    assert wb.sheetnames == ["Resumo Empresas", "Cruzamento por Rubrica"]
+    ws = wb["Resumo Empresas"]
     headers = [ws.cell(row=1, column=i).value for i in range(1, ws.max_column + 1)]
     idx_portal = headers.index("Valor Portal")
     assert headers[idx_portal + 1] == "Conferência Valores"
@@ -258,3 +277,8 @@ def test_gerar_relatorio_inss_colunas_autoajustadas_e_conferencia(tmp_path):
     # Nenhuma coluna deve ficar imprensada (< 14)
     for col_letter, dim in ws.column_dimensions.items():
         assert dim.width >= 14
+
+    ws2 = wb["Cruzamento por Rubrica"]
+    assert ws2.max_row == 4
+    assert ws2.cell(row=3, column=3).value == "Segurados"
+    assert ws2.cell(row=4, column=3).value == "1708-06 IRRF PJ"
