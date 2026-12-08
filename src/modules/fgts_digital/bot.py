@@ -12,7 +12,8 @@ import hashlib
 import tempfile
 import glob
 from pathlib import Path
-from datetime import datetime
+from datetime import datetime, date
+from decimal import Decimal, InvalidOperation
 import time
 import threading
 from typing import Dict, Any, List, Optional, Callable, Tuple
@@ -90,10 +91,18 @@ class FGTSDigitalBot:
         self._rate_limit_retry_after: Optional[float] = None
         self._rate_limit_url: str = ""
         self._evento_parar: Optional[threading.Event] = None
+        # Cache de respostas JSON das APIs internas do portal para a empresa atual
+        self._cache_api_competencias: Optional[List[Dict[str, Any]]] = None
+        self._cache_api_guia_v2: Dict[str, Dict[str, Any]] = {}
         self._registrar_listener_rede()
 
+    def _limpar_cache_api_empresa(self) -> None:
+        """Limpa o cache de respostas JSON ao trocar de empresa."""
+        self._cache_api_competencias = None
+        self._cache_api_guia_v2 = {}
+
     def _registrar_listener_rede(self) -> None:
-        """Registra listener para detectar respostas HTTP 429 (Too Many Requests) do portal."""
+        """Registra listener para detectar HTTP 429 e capturar JSONs internos do FGTS Digital."""
         try:
             if hasattr(self.page, "on"):
                 self.page.on("response", self._ao_receber_resposta)
@@ -101,20 +110,34 @@ class FGTSDigitalBot:
             pass
 
     def _ao_receber_resposta(self, response: Any) -> None:
-        """Callback de rede: sinaliza imediatamente quando o servidor responde HTTP 429."""
+        """Callback de rede: sinaliza HTTP 429 e armazena respostas JSON úteis do portal."""
         try:
-            if getattr(response, "status", None) != 429:
+            status = getattr(response, "status", None)
+            url = str(getattr(response, "url", "") or "")
+            if status == 429:
+                self._rate_limit_detectado = True
+                self._rate_limit_url = url
+                headers = getattr(response, "headers", None) or {}
+                retry_after_raw = headers.get("retry-after") or headers.get("Retry-After")
+                if retry_after_raw is not None:
+                    try:
+                        self._rate_limit_retry_after = max(1.0, float(str(retry_after_raw).strip()))
+                    except (TypeError, ValueError):
+                        pass
+                logger.warning(f"HTTP 429 (Too Many Requests) detectado em: {self._rate_limit_url or 'FGTS Digital'}")
                 return
-            self._rate_limit_detectado = True
-            self._rate_limit_url = str(getattr(response, "url", "") or "")
-            headers = getattr(response, "headers", None) or {}
-            retry_after_raw = headers.get("retry-after") or headers.get("Retry-After")
-            if retry_after_raw is not None:
-                try:
-                    self._rate_limit_retry_after = max(1.0, float(str(retry_after_raw).strip()))
-                except (TypeError, ValueError):
-                    pass
-            logger.warning(f"HTTP 429 (Too Many Requests) detectado em: {self._rate_limit_url or 'FGTS Digital'}")
+
+            if status == 200 and "/cobranca/api/guia-rapida" in url and hasattr(response, "json"):
+                if url.rstrip("/").endswith("/cobranca/api/guia-rapida"):
+                    dados = response.json()
+                    if isinstance(dados, list):
+                        self._cache_api_competencias = dados
+                else:
+                    m = re.search(r"/cobranca/api/guia-rapida/v2/(\d{6})", url)
+                    if m:
+                        dados = response.json()
+                        if isinstance(dados, dict):
+                            self._cache_api_guia_v2[m.group(1)] = dados
         except Exception:
             pass
 
@@ -305,6 +328,209 @@ class FGTSDigitalBot:
         shutil.move(str(caminho_guia), str(destino))
         logger.warning(f"Guia anterior com valor diferente movida para: {destino}")
         return destino
+
+    @staticmethod
+    def _para_decimal(valor: Any) -> Decimal:
+        """Converte valores numéricos da API JSON para Decimal exato."""
+        if valor is None or valor == "":
+            return Decimal("0.00")
+        try:
+            return Decimal(str(valor))
+        except (InvalidOperation, ValueError):
+            return Decimal("0.00")
+
+    @staticmethod
+    def _competencia_para_aaaamm(competencia: str) -> str:
+        """Converte 'MM/AAAA' (ou 'MM-AAAA') para 'AAAAMM'."""
+        m = re.match(r"^\s*(\d{1,2})[/-](\d{4})\s*$", str(competencia or ""))
+        if not m:
+            return ""
+        return f"{m.group(2)}{int(m.group(1)):02d}"
+
+    @staticmethod
+    def _aaaamm_para_competencia(aaaamm: str) -> str:
+        """Converte 'AAAAMM' para 'MM/AAAA'."""
+        s = re.sub(r"\D", "", str(aaaamm or ""))
+        if len(s) != 6:
+            return str(aaaamm or "")
+        return f"{s[4:6]}/{s[:4]}"
+
+    @staticmethod
+    def _parse_data_iso(data_str: Any) -> Optional[date]:
+        """Converte datas ISO ('2026-10-20' ou '2026-10-20T...') ou '20/10/2026' para date."""
+        if not data_str:
+            return None
+        txt = str(data_str).strip()
+        for fmt in ("%Y-%m-%d", "%d/%m/%Y"):
+            try:
+                return datetime.strptime(txt[:10], fmt).date()
+            except ValueError:
+                continue
+        return None
+
+    def _consultar_api_json(self, caminho_relativo: str) -> Optional[Any]:
+        """
+        Executa GET JSON dentro da sessão autenticada do navegador (`fetch` com credentials).
+        Retorna o objeto desserializado ou None se indisponível.
+        """
+        if not hasattr(self.page, "evaluate"):
+            return None
+        url = (
+            caminho_relativo
+            if caminho_relativo.startswith("http")
+            else f"https://fgtsdigital.sistema.gov.br{caminho_relativo}"
+        )
+        try:
+            resp = self.page.evaluate(
+                """async (targetUrl) => {
+                    try {
+                        const r = await fetch(targetUrl, { credentials: 'include' });
+                        if (r.status === 429) return { __status: 429 };
+                        if (!r.ok) return { __status: r.status };
+                        return { __status: r.status, data: await r.json() };
+                    } catch (e) {
+                        return null;
+                    }
+                }""",
+                url,
+            )
+            if not isinstance(resp, dict):
+                return None
+            if resp.get("__status") == 429:
+                self._rate_limit_detectado = True
+                self._rate_limit_url = url
+                return None
+            if resp.get("__status") == 200:
+                return resp.get("data")
+            return None
+        except Exception:
+            return None
+
+    def _obter_competencias_abertas_api(self) -> List[Dict[str, Any]]:
+        """Retorna a lista de competências em aberto da API `/cobranca/api/guia-rapida/`."""
+        if self._cache_api_competencias is not None:
+            return self._cache_api_competencias
+        dados = self._consultar_api_json("/cobranca/api/guia-rapida/")
+        if isinstance(dados, list):
+            self._cache_api_competencias = dados
+            return dados
+        return []
+
+    def _obter_detalhe_guia_v2_api(self, aaaamm: str) -> Optional[Dict[str, Any]]:
+        """Retorna o JSON detalhado de `/cobranca/api/guia-rapida/v2/<AAAAMM>`."""
+        if not aaaamm:
+            return None
+        if aaaamm in self._cache_api_guia_v2:
+            return self._cache_api_guia_v2[aaaamm]
+        dados = self._consultar_api_json(f"/cobranca/api/guia-rapida/v2/{aaaamm}")
+        if isinstance(dados, dict):
+            self._cache_api_guia_v2[aaaamm] = dados
+            return dados
+        return None
+
+    def _extrair_valor_via_api(self, competencia: str) -> Optional[float]:
+        """
+        Tenta obter o valor exato da Guia Mensal via JSON interno (`/cobranca/api/guia-rapida/v2/<AAAAMM>`).
+        Retorna float (ou None se a API não estiver disponível, permitindo fallback para leitura da tela).
+        """
+        aaaamm = self._competencia_para_aaaamm(competencia)
+        dados = self._obter_detalhe_guia_v2_api(aaaamm)
+        if not isinstance(dados, dict):
+            return None
+        agrupamentos = dados.get("agrupamentos") or []
+        if not isinstance(agrupamentos, list) or not agrupamentos:
+            return None
+        # Prioriza agrupamento Mensal
+        for ag in agrupamentos:
+            tipo = str(ag.get("tipo", "")).lower()
+            if "mensal" in tipo:
+                val = self._para_decimal(ag.get("totalGuia") or (ag.get("totalizador") or {}).get("vlTotal"))
+                if val > 0:
+                    return float(val)
+        return None
+
+    def verificar_debitos_em_aberto_vencidos(
+        self,
+        competencia_referencia: str,
+        hoje: Optional[date] = None,
+    ) -> List[Dict[str, Any]]:
+        """
+        Verifica via API interna do portal se há competências em aberto anteriores à atual
+        ou com vencimento ultrapassado (ex.: FGTS do mês passado esquecido/vencido).
+        """
+        hoje_ref = hoje or date.today()
+        aaaamm_ref = self._competencia_para_aaaamm(competencia_referencia)
+        competencias = self._obter_competencias_abertas_api()
+        if not competencias:
+            return []
+
+        pendencias: List[Dict[str, Any]] = []
+        consultadas = 0
+        for item in competencias:
+            comp_raw = str(item.get("competencia") or "").strip()
+            aaaamm_item = re.sub(r"\D", "", comp_raw)
+            if len(aaaamm_item) != 6:
+                aaaamm_item = self._competencia_para_aaaamm(comp_raw)
+            if not aaaamm_item:
+                continue
+
+            # Pula a competência atual se ela ainda não estiver vencida (será tratada normalmente no fluxo)
+            eh_anterior = bool(aaaamm_ref and aaaamm_item < aaaamm_ref)
+            if not eh_anterior and aaaamm_item == aaaamm_ref:
+                continue
+
+            if consultadas >= 12 or self._pagina_com_erro_429():
+                break
+            consultadas += 1
+
+            detalhe = self._obter_detalhe_guia_v2_api(aaaamm_item)
+            comp_fmt = self._aaaamm_para_competencia(aaaamm_item)
+
+            if isinstance(detalhe, dict) and isinstance(detalhe.get("agrupamentos"), list) and detalhe["agrupamentos"]:
+                for ag in detalhe["agrupamentos"]:
+                    tot = ag.get("totalizador") or {}
+                    valor_total = self._para_decimal(ag.get("totalGuia") or tot.get("vlTotal") or item.get("vlTotal"))
+                    juros_multa = (
+                        self._para_decimal(tot.get("vlJuros"))
+                        + self._para_decimal(tot.get("vlMulta"))
+                        + self._para_decimal(tot.get("vlEncargos"))
+                    )
+                    venc_str = str(ag.get("pagamentoAte") or "").strip()
+                    dt_venc = self._parse_data_iso(venc_str)
+                    vencido = bool((dt_venc and dt_venc < hoje_ref) or eh_anterior)
+
+                    guia_exist = ag.get("guiaExistente") or {}
+                    num_guia = str(guia_exist.get("numero") or "").strip() if isinstance(guia_exist, dict) else ""
+                    tem_guia = bool(num_guia or ag.get("temGuiasRelacionadas"))
+
+                    if vencido:
+                        situacao = "VENCIDO (Guia Aguardando Pagamento)" if tem_guia else "VENCIDO (Sem Guia Emitida)"
+                    else:
+                        situacao = "Em Aberto (Competência Anterior)"
+
+                    pendencias.append({
+                        "competencia": comp_fmt,
+                        "tipo": str(ag.get("tipo") or "Mensal"),
+                        "vencimento": dt_venc.strftime("%d/%m/%Y") if dt_venc else venc_str,
+                        "valor_total": float(valor_total),
+                        "juros_multa": float(juros_multa),
+                        "situacao": situacao,
+                        "guia_existente": num_guia,
+                    })
+            else:
+                valor_total = self._para_decimal(item.get("vlTotal"))
+                if valor_total > 0 or eh_anterior:
+                    pendencias.append({
+                        "competencia": comp_fmt,
+                        "tipo": "FGTS",
+                        "vencimento": "",
+                        "valor_total": float(valor_total),
+                        "juros_multa": 0.0,
+                        "situacao": "VENCIDO (Sem Guia Emitida)" if eh_anterior else "Em Aberto",
+                        "guia_existente": "",
+                    })
+
+        return pendencias
 
     def _validar_ou_rejeitar(self, caminho: Path, validacao: Optional[Dict[str, Any]]) -> bool:
         """
@@ -550,6 +776,7 @@ class FGTSDigitalBot:
         """
         Altera o perfil ativo para o CNPJ do cliente outorgante via Procuração Eletrônica.
         """
+        self._limpar_cache_api_empresa()
         cnpj_limpo = limpar_cnpj(cnpj)
         cnpj_fmt = formatar_cnpj(cnpj_limpo)
         logger.info(f"Alternando perfil para a empresa CNPJ: {cnpj_fmt}...")
@@ -1159,6 +1386,29 @@ class FGTSDigitalBot:
             except Exception:
                 pass
 
+    def _anexar_pendencias_vencidas(self, resultado: Dict[str, Any], competencia: str, cnpj_fmt: str) -> None:
+        """Consulta competências em aberto/vencidas via API interna e anexa ao resultado da empresa."""
+        try:
+            pendencias = self.verificar_debitos_em_aberto_vencidos(competencia)
+        except Exception as e:
+            logger.warning(f"{cnpj_fmt}: Falha ao verificar débitos em aberto/vencidos: {e}")
+            return
+        resultado["pendencias_vencidas"] = pendencias
+        resultado["qtd_vencidos"] = len(pendencias)
+        if not pendencias:
+            resultado["resumo_vencidos"] = ""
+            return
+        partes = [
+            f"{p['competencia']} ({p['tipo']}, R$ {p['valor_total']:.2f} - {p['situacao']})"
+            for p in pendencias
+        ]
+        resumo = "; ".join(partes)
+        resultado["resumo_vencidos"] = resumo
+        logger.warning(f"{cnpj_fmt}: ATENÇÃO! {len(pendencias)} débito(s) em aberto/vencido(s): {resumo}")
+        det_atual = (resultado.get("detalhes") or "").strip()
+        aviso = f"⚠ EM ABERTO/VENCIDO: {resumo}"
+        resultado["detalhes"] = f"{det_atual} | {aviso}" if det_atual else aviso
+
     def emitir_guia_e_relatorios(
         self,
         cnpj: str,
@@ -1168,7 +1418,8 @@ class FGTSDigitalBot:
         bloquear_se_divergente: bool = True,
         templates_nomes: Optional[Dict[str, str]] = None,
         apenas_conferir: bool = False,
-        exigir_valor_esperado: bool = True
+        exigir_valor_esperado: bool = True,
+        verificar_vencidos: bool = True,
     ) -> Dict[str, Any]:
         """
         Navega para a Gestão de Guias -> Emissão de Guia Rápida,
@@ -1201,6 +1452,9 @@ class FGTSDigitalBot:
             "diferenca": 0.0,
             "arquivo_guia": "",
             "arquivo_relatorio": "",
+            "pendencias_vencidas": [],
+            "qtd_vencidos": 0,
+            "resumo_vencidos": "",
             "data_hora": datetime.now().strftime("%d/%m/%Y %H:%M:%S"),
             "detalhes": ""
         }
@@ -1245,6 +1499,8 @@ class FGTSDigitalBot:
                     resultado["detalhes"] = f"Folha previa R$ {fgts_esperado:.2f}, mas o portal acusa 'Sem Débitos' (COB0003)."
                 
                 self._clicar_primeiro_disponivel(sel.BTN_FECHAR_AVISO, timeout_ms=2000)
+                if verificar_vencidos:
+                    self._anexar_pendencias_vencidas(resultado, competencia, cnpj_fmt)
                 time.sleep(0.5)
                 self.page.goto("https://fgtsdigital.sistema.gov.br/portal/servicos", wait_until="domcontentloaded")
                 time.sleep(1.0)
@@ -1259,15 +1515,22 @@ class FGTSDigitalBot:
                 time.sleep(1.0)
                 return resultado
 
-            # 4. Leitura e Validação do Valor Apurado na Tela (priorizando Guia Mensal)
+            # 4. Leitura e Validação do Valor Apurado (prioriza JSON interno da API; fallback para leitura da tela)
             container_mensal = self._obter_container_mensal(fgts_esperado=fgts_esperado)
-            valor_tela = self._extrair_valor_tela_fgts(container_mensal=container_mensal, fgts_esperado=fgts_esperado)
-            if valor_tela == 0.0:
-                time.sleep(2.0)
-                container_mensal = self._obter_container_mensal(fgts_esperado=fgts_esperado)
+            valor_api = self._extrair_valor_via_api(competencia)
+            if valor_api is not None and valor_api > 0:
+                valor_tela = valor_api
+                logger.info(f"{cnpj_fmt}: Valor obtido via JSON interno da API: R$ {valor_tela:.2f}")
+            else:
                 valor_tela = self._extrair_valor_tela_fgts(container_mensal=container_mensal, fgts_esperado=fgts_esperado)
+                if valor_tela == 0.0:
+                    time.sleep(2.0)
+                    container_mensal = self._obter_container_mensal(fgts_esperado=fgts_esperado)
+                    valor_tela = self._extrair_valor_tela_fgts(container_mensal=container_mensal, fgts_esperado=fgts_esperado)
 
             resultado["valor_guia"] = valor_tela
+            if verificar_vencidos:
+                self._anexar_pendencias_vencidas(resultado, competencia, cnpj_fmt)
 
             # 5. Modo Apenas Conferir Valores (Auditoria sem emissão de guia)
             if apenas_conferir:
@@ -1575,7 +1838,8 @@ class FGTSDigitalBot:
         exigir_valor_esperado: bool = True,
         templates_nomes: Optional[Dict[str, str]] = None,
         callback_inicio: Optional[Callable[[int, int, Dict[str, Any]], None]] = None,
-        evento_parar: Optional[threading.Event] = None
+        evento_parar: Optional[threading.Event] = None,
+        verificar_vencidos: bool = True,
     ) -> List[Dict[str, Any]]:
         """
         Itera sobre a lista de empresas, alternando perfis e emitindo as guias (ou apenas conferindo valores).
@@ -1685,15 +1949,20 @@ class FGTSDigitalBot:
                             res["status"] = "Erro - Rate Limit (429)"
                     else:
                         # Emite a guia e relatórios ou apenas confere valores
+                        kwargs_emissao = {
+                            "fgts_esperado": fgts_esperado,
+                            "bloquear_se_divergente": bloquear_se_divergente,
+                            "templates_nomes": templates_nomes,
+                            "apenas_conferir": apenas_conferir,
+                            "exigir_valor_esperado": exigir_valor_esperado,
+                        }
+                        if not verificar_vencidos:
+                            kwargs_emissao["verificar_vencidos"] = False
                         res = self.emitir_guia_e_relatorios(
                             cnpj,
                             razao,
                             comp_empresa,
-                            fgts_esperado=fgts_esperado,
-                            bloquear_se_divergente=bloquear_se_divergente,
-                            templates_nomes=templates_nomes,
-                            apenas_conferir=apenas_conferir,
-                            exigir_valor_esperado=exigir_valor_esperado
+                            **kwargs_emissao,
                         )
 
                     pagina_429 = hasattr(self, "_pagina_com_erro_429") and self._pagina_com_erro_429()
@@ -1714,6 +1983,10 @@ class FGTSDigitalBot:
                     break
 
                 if res:
+                    if res.get("resumo_vencidos") and "EM ABERTO/VENCIDO" not in (res.get("detalhes") or ""):
+                        det = (res.get("detalhes") or "").strip()
+                        aviso_v = f"⚠ EM ABERTO/VENCIDO: {res['resumo_vencidos']}"
+                        res["detalhes"] = f"{det} | {aviso_v}" if det else aviso_v
                     resultados.append(res)
 
                 if callback_progresso and res:

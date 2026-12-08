@@ -91,6 +91,7 @@ class FGTSDigitalApp(ctk.CTk):
         self.chk_todas_folha_var = tk.BooleanVar(value=True)
         self.travar_divergencia_var = tk.BooleanVar(value=True)
         self.apenas_conferir_var = tk.BooleanVar(value=False)
+        self.verificar_vencidos_var = tk.BooleanVar(value=True)
 
         self.is_running = False
         self.evento_parar = threading.Event()
@@ -610,6 +611,15 @@ class FGTSDigitalApp(ctk.CTk):
             command=self._alternar_modo_conferencia
         )
         self.sw_apenas_conferir.pack(anchor="w", pady=3)
+
+        self.sw_verificar_vencidos = ctk.CTkSwitch(
+            switches_box,
+            text="Verificar FGTS em aberto / vencido de competências anteriores (Ativado por padrão)",
+            variable=self.verificar_vencidos_var,
+            font=ctk.CTkFont(weight="bold"),
+            command=self._salvar_parametros_silencioso
+        )
+        self.sw_verificar_vencidos.pack(anchor="w", pady=3)
 
         # Card 2: Ação Central de Disparo e Progresso
         card_action = ctk.CTkFrame(
@@ -1324,6 +1334,8 @@ class FGTSDigitalApp(ctk.CTk):
             emissao = dados.get("emissao", {})
             if "exigir_valor_esperado" in emissao:
                 self.exigir_valor_esperado_var.set(bool(emissao["exigir_valor_esperado"]))
+            if "verificar_vencidos" in emissao:
+                self.verificar_vencidos_var.set(bool(emissao["verificar_vencidos"]))
         except Exception as e:
             logger.warning(f"Não foi possível carregar config/parametros.json: {e}")
 
@@ -1345,7 +1357,8 @@ class FGTSDigitalApp(ctk.CTk):
                 "output_dir": self.output_dir_var.get().strip()
             },
             "emissao": {
-                "exigir_valor_esperado": self.exigir_valor_esperado_var.get()
+                "exigir_valor_esperado": self.exigir_valor_esperado_var.get(),
+                "verificar_vencidos": self.verificar_vencidos_var.get(),
             }
         }
 
@@ -1399,6 +1412,7 @@ class FGTSDigitalApp(ctk.CTk):
         self.nome_rel_cons_var.set("Consignado FGTS - Competencia")
         self.output_dir_var.set(str(settings.DEFAULT_OUTPUT_DIR))
         self.exigir_valor_esperado_var.set(True)
+        self.verificar_vencidos_var.set(True)
         self._salvar_parametros()
 
     # -------------------------------------------------------------------------
@@ -1822,6 +1836,7 @@ class FGTSDigitalApp(ctk.CTk):
             "apenas_conferir": self.apenas_conferir_var.get(),
             "bloquear_se_divergente": self.travar_divergencia_var.get(),
             "exigir_valor_esperado": self.exigir_valor_esperado_var.get(),
+            "verificar_vencidos": self.verificar_vencidos_var.get(),
         }
 
     def _iniciar_execucao(self):
@@ -1938,16 +1953,28 @@ class FGTSDigitalApp(ctk.CTk):
                 exigir_valor_esperado=config["exigir_valor_esperado"],
                 templates_nomes=config["templates_nomes"],
                 callback_inicio=ao_iniciar_empresa,
-                evento_parar=self.evento_parar
+                evento_parar=self.evento_parar,
+                verificar_vencidos=config["verificar_vencidos"],
             )
 
+            vencidos_path = None
+            total_vencidos = sum(int(r.get("qtd_vencidos", 0) or 0) for r in resultados)
             if resultados:
                 rel_path = ExcelManager.gerar_relatorio_execucao(resultados, output_dir, competencia)
                 logger.info(f"Relatório de execução salvo em: {rel_path.name}")
+                vencidos_path = ExcelManager.gerar_relatorio_vencidos(resultados, output_dir, competencia)
+                if vencidos_path:
+                    logger.warning(f"Planilha de FGTS em aberto/vencido salva em: {vencidos_path.name}")
 
             c = contadores
             interrompido = len(resultados) < total
             aviso_interrupcao = f"\n\n⏹ Execução interrompida: {len(resultados)} de {total} empresas processadas." if interrompido else ""
+            aviso_vencidos = ""
+            if total_vencidos > 0 and vencidos_path is not None:
+                aviso_vencidos = (
+                    f"\n\n🚨 ATENÇÃO: Foram encontrados {total_vencidos} débito(s) em aberto/vencido(s) de competências anteriores!\n"
+                    f"Consulte a planilha '{vencidos_path.name}' na pasta de saída."
+                )
             aviso_div = ""
             if c["divergencias"] > 0:
                 aviso_div = (
@@ -1981,7 +2008,7 @@ class FGTSDigitalApp(ctk.CTk):
                     f"Os relatórios e comprovantes estão salvos na pasta de saída."
                 )
             self._na_ui(self.lbl_progresso.configure, text=texto_final)
-            self._na_ui(messagebox.showinfo, titulo, msg_final + aviso_div + aviso_interrupcao)
+            self._na_ui(messagebox.showinfo, titulo, msg_final + aviso_vencidos + aviso_div + aviso_interrupcao)
 
         except Exception as e:
             logger.error(f"Erro inesperado durante a automação: {e}")

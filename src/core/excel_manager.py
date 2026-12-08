@@ -180,6 +180,7 @@ class ExcelManager:
             "Diferença (R$)",
             "Arquivo da Guia",
             "Arquivo do Relatório",
+            "Débitos Vencidos / Em Aberto",
             "Data/Hora",
             "Detalhes / Mensagem"
         ]
@@ -220,6 +221,7 @@ class ExcelManager:
                 diferenca,
                 item.get("arquivo_guia", ""),
                 item.get("arquivo_relatorio", ""),
+                item.get("resumo_vencidos") or "Nenhum",
                 item.get("data_hora", datetime.now().strftime("%d/%m/%Y %H:%M:%S")),
                 item.get("detalhes", "")
             ]
@@ -253,4 +255,105 @@ class ExcelManager:
         wb.save(arquivo_path)
         logger.info(f"Relatório de execução gerado com sucesso: {arquivo_path}")
 
+        return arquivo_path
+
+    @staticmethod
+    def gerar_relatorio_vencidos(
+        resultados: List[Dict[str, Any]],
+        destino_dir: Path,
+        competencia: str,
+    ) -> Optional[Path]:
+        """
+        Gera uma planilha dedicada `PENDENCIAS_FGTS_VENCIDOS_*.xlsx` quando houver
+        competências anteriores em aberto ou vencidas detectadas no lote.
+        Retorna None se nenhuma pendência foi encontrada.
+        """
+        linhas = []
+        for item in resultados:
+            pendencias = item.get("pendencias_vencidas") or []
+            if not pendencias:
+                continue
+            cnpj_fmt = item.get("cnpj_formatado", formatar_cnpj(item.get("cnpj", "")))
+            razao = item.get("razao_social", "")
+            for p in pendencias:
+                linhas.append({
+                    "cnpj": cnpj_fmt,
+                    "razao": razao,
+                    "competencia": p.get("competencia", ""),
+                    "tipo": p.get("tipo", ""),
+                    "vencimento": p.get("vencimento", ""),
+                    "valor_total": float(p.get("valor_total", 0.0) or 0.0),
+                    "juros_multa": float(p.get("juros_multa", 0.0) or 0.0),
+                    "situacao": p.get("situacao", ""),
+                    "guia_existente": p.get("guia_existente", ""),
+                })
+
+        if not linhas:
+            return None
+
+        destino_dir.mkdir(parents=True, exist_ok=True)
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        arquivo_nome = f"PENDENCIAS_FGTS_VENCIDOS_{competencia.replace('/', '-')}_{timestamp}.xlsx"
+        arquivo_path = destino_dir / arquivo_nome
+
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "FGTS Vencidos e Em Aberto"
+
+        headers = [
+            "CNPJ",
+            "Razão Social",
+            "Competência em Aberto",
+            "Tipo",
+            "Vencimento",
+            "Valor Atualizado (R$)",
+            "Juros / Multa (R$)",
+            "Situação",
+            "Guia Existente",
+        ]
+        ws.append(headers)
+
+        header_fill = PatternFill(start_color="9C0006", end_color="9C0006", fill_type="solid")
+        header_font = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
+        for col_num in range(1, len(headers) + 1):
+            cell = ws.cell(row=1, column=col_num)
+            cell.fill = header_fill
+            cell.font = header_font
+            cell.alignment = Alignment(horizontal="center", vertical="center")
+
+        fill_vencido = PatternFill(start_color="FFC7CE", end_color="FFC7CE", fill_type="solid")
+        font_vencido = Font(color="9C0006", bold=True)
+        fill_aberto = PatternFill(start_color="FFEB9C", end_color="FFEB9C", fill_type="solid")
+        font_aberto = Font(color="9C6500", bold=True)
+
+        for linha in linhas:
+            ws.append([
+                linha["cnpj"],
+                linha["razao"],
+                linha["competencia"],
+                linha["tipo"],
+                linha["vencimento"],
+                linha["valor_total"],
+                linha["juros_multa"],
+                linha["situacao"],
+                linha["guia_existente"],
+            ])
+            row_idx = ws.max_row
+            for c_idx in (6, 7):
+                ws.cell(row=row_idx, column=c_idx).number_format = "R$ #,##0.00"
+            sit_cell = ws.cell(row=row_idx, column=8)
+            if "vencido" in str(sit_cell.value or "").lower():
+                sit_cell.fill = fill_vencido
+                sit_cell.font = font_vencido
+            else:
+                sit_cell.fill = fill_aberto
+                sit_cell.font = font_aberto
+
+        for col in ws.columns:
+            max_len = max(len(str(cell.value or "")) for cell in col)
+            col_letter = get_column_letter(col[0].column)
+            ws.column_dimensions[col_letter].width = min(max(max_len + 3, 14), 45)
+
+        wb.save(arquivo_path)
+        logger.warning(f"Planilha de FGTS vencidos/em aberto gerada: {arquivo_path}")
         return arquivo_path
