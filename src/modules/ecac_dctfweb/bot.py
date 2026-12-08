@@ -303,6 +303,7 @@ class DCTFWebBot:
                 pg.locator(sel.TXT_DATA_FINAL).fill(dt_fim)
                 pg.locator(sel.TXT_DATA_TRANSMISSAO_INICIAL).fill("")
                 pg.locator(sel.TXT_DATA_TRANSMISSAO_FINAL).fill("")
+                pg.evaluate("() => { const d = document.getElementById('ui-datepicker-div'); if (d) d.style.display = 'none'; }")
 
                 pg.locator(sel.BTN_PESQUISAR).click(no_wait_after=True)
                 self._aguardar_processamento(timeout_ms=25000)

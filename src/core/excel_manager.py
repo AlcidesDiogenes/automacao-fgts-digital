@@ -71,15 +71,7 @@ class ExcelManager:
         col_map = {}
         for col in df.columns:
             norm = str(col).strip().lower()
-            if "cnpj" in norm or "cpf" in norm:
-                col_map[col] = "cnpj"
-            elif any(k in norm for k in ["razao", "social", "empresa", "nome"]):
-                col_map[col] = "razao_social"
-            elif any(k in norm for k in ["competencia", "mes", "periodo"]):
-                col_map[col] = "competencia"
-            elif any(k in norm for k in ["fgts_esperado", "total_fgts", "valor_folha", "fgts_folha", "valor_esperado", "total fgts"]):
-                col_map[col] = "fgts_esperado"
-            elif norm == "inss_segurados":
+            if norm == "inss_segurados":
                 col_map[col] = "inss_segurados"
             elif norm == "inss_empresa_rat":
                 col_map[col] = "inss_empresa_rat"
@@ -87,6 +79,14 @@ class ExcelManager:
                 col_map[col] = "inss_terceiros"
             elif norm == "irrf_folha":
                 col_map[col] = "irrf_folha"
+            elif "cnpj" in norm or "cpf" in norm:
+                col_map[col] = "cnpj"
+            elif any(k in norm for k in ["razao", "social", "empresa", "nome"]):
+                col_map[col] = "razao_social"
+            elif any(k in norm for k in ["competencia", "mes", "periodo"]):
+                col_map[col] = "competencia"
+            elif any(k in norm for k in ["fgts_esperado", "total_fgts", "valor_folha", "fgts_folha", "valor_esperado", "total fgts"]):
+                col_map[col] = "fgts_esperado"
 
         df = df.rename(columns=col_map)
 

@@ -2350,7 +2350,13 @@ class FGTSDigitalApp(ctk.CTk):
                 import pandas as pd
                 output_dir.mkdir(parents=True, exist_ok=True)
                 rel_path = output_dir / f"Relatorio_INSS_DCTFWeb_{competencia.replace('/', '-')}.xlsx"
-                pd.DataFrame(resultados).to_excel(rel_path, index=False)
+                try:
+                    pd.DataFrame(resultados).to_excel(rel_path, index=False)
+                except PermissionError:
+                    ts = datetime.now().strftime("%H%M%S")
+                    rel_path = output_dir / f"Relatorio_INSS_DCTFWeb_{competencia.replace('/', '-')}_{ts}.xlsx"
+                    pd.DataFrame(resultados).to_excel(rel_path, index=False)
+                    logger.warning(f"Planilha padrão estava aberta no Excel; salvo como: {rel_path.name}")
                 logger.info(f"Relatório INSS/DCTFWeb salvo em: {rel_path.name}")
 
             sucessos = sum(1 for r in resultados if r["status"] in ("SUCESSO", "CONFERIDO_OK"))
