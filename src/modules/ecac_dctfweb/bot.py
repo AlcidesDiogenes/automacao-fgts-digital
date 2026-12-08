@@ -558,6 +558,7 @@ class DCTFWebBot:
             irrf_total_portal = Decimal("0.00")
             irrf_0561_portal: Optional[Decimal] = None
             extras = []
+            extras_itens: List[Dict[str, Any]] = []
             for cols in linhas_vinc:
                 rotulo = (cols[1] if len(cols) > 1 else cols[0]).upper()
                 saldo_txt = cols[-1]
@@ -575,6 +576,14 @@ class DCTFWebBot:
                 elif re.match(r"^\d{4}-\d{2}\b", rotulo) and not rotulo.startswith(("1082-", "1099-", "1138-", "1646-", "1170-", "1176-", "1181-", "1184-", "1191-", "1196-", "1200-")):
                     if val > Decimal("0.00"):
                         extras.append(f"{rotulo[:45]}=R$ {val:.2f}")
+                        extras_itens.append({
+                            "grupo": rotulo[:65],
+                            "origem": "Extra DCTFWeb / Reinf",
+                            "valor_folha": 0.0,
+                            "valor_portal": float(val),
+                            "diferenca": float(val),
+                            "situacao": "Extra Reinf / Outros",
+                        })
 
             f_seg = Decimal(str(emp.get("inss_segurados", 0.0) or 0.0)).quantize(Decimal("0.01"))
             f_pat = Decimal(str(emp.get("inss_empresa_rat", 0.0) or 0.0)).quantize(Decimal("0.01"))
@@ -608,19 +617,7 @@ class DCTFWebBot:
                 })
                 if d != Decimal("0.00"):
                     partes.append(f"{nome}: Folha R$ {f_v:.2f} vs DCTF R$ {p_v:.2f} ({d:+.2f})")
-            for rotulo, val in (
-                [(r["rotulo"], Decimal(str(r["valor_centavos"])) / Decimal("100")) for r in rubricas]
-            ):
-                if re.match(r"^\d{4}-\d{2}\b", rotulo) and not rotulo.startswith(("1082-", "1099-", "1138-", "1646-", "1170-", "1176-", "1181-", "1184-", "1191-", "1196-", "1200-")):
-                    if val > Decimal("0.00"):
-                        itens_estruturados.append({
-                            "grupo": rotulo[:65],
-                            "origem": "Extra DCTFWeb / Reinf",
-                            "valor_folha": 0.0,
-                            "valor_portal": float(val),
-                            "diferenca": float(val),
-                            "situacao": "Extra Reinf / Outros",
-                        })
+            itens_estruturados.extend(extras_itens)
             if extras:
                 partes.append("Códigos extras DCTF (Reinf/outros): " + ", ".join(extras))
             self._ultimo_cruzamento_itens = itens_estruturados
