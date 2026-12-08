@@ -431,7 +431,10 @@ class FGTSDigitalBot:
             return None
         if aaaamm in self._cache_api_guia_v2:
             return self._cache_api_guia_v2[aaaamm]
-        dados = self._consultar_api_json(f"/cobranca/api/guia-rapida/v2/{aaaamm}")
+        dados = self._consultar_api_json(
+            f"/cobranca/api/guia-rapida/v2/{aaaamm}"
+            "?mensal=true&rescisorio=true&processoTrabalhista=true&consignado=true"
+        )
         if isinstance(dados, dict):
             self._cache_api_guia_v2[aaaamm] = dados
             return dados
@@ -477,78 +480,99 @@ class FGTSDigitalBot:
             else self._competencia_para_aaaamm(competencia_referencia)
         )
         competencias = self._obter_competencias_abertas_api()
-        if not competencias:
-            return []
-
         pendencias: List[Dict[str, Any]] = []
-        consultadas = 0
-        for item in competencias:
-            comp_raw = str(item.get("competencia") or "").strip()
-            aaaamm_item = self._competencia_para_aaaamm(comp_raw)
-            if not aaaamm_item:
-                continue
 
-            eh_anterior = bool(aaaamm_ref and aaaamm_item < aaaamm_ref)
-            eh_mes_ref = bool(aaaamm_ref and aaaamm_item == aaaamm_ref)
-            if not eh_anterior and not (sem_mes_fixo and eh_mes_ref):
-                continue
-
-            if consultadas >= 12 or self._pagina_com_erro_429():
-                break
-            consultadas += 1
-
-            detalhe = self._obter_detalhe_guia_v2_api(aaaamm_item)
-            comp_fmt = self._aaaamm_para_competencia(aaaamm_item)
-
-            if isinstance(detalhe, dict) and isinstance(detalhe.get("agrupamentos"), list) and detalhe["agrupamentos"]:
-                for ag in detalhe["agrupamentos"]:
-                    tot = ag.get("totalizador") or {}
-                    valor_total = self._para_decimal(ag.get("totalGuia") or tot.get("vlTotal") or item.get("vlTotal"))
-                    if valor_total <= 0:
-                        continue
-                    juros_multa = (
-                        self._para_decimal(tot.get("vlJuros"))
-                        + self._para_decimal(tot.get("vlMulta"))
-                        + self._para_decimal(tot.get("vlEncargos"))
-                    )
-                    venc_str = str(ag.get("pagamentoAte") or "").strip()
-                    dt_venc = self._parse_data_iso(venc_str)
-                    vencido = bool((dt_venc and dt_venc < hoje_ref) or eh_anterior)
-                    if sem_mes_fixo and eh_mes_ref and not vencido:
-                        continue
-
-                    guia_exist = ag.get("guiaExistente") or {}
-                    num_guia = str(guia_exist.get("numero") or "").strip() if isinstance(guia_exist, dict) else ""
-                    tem_guia = bool(num_guia or ag.get("temGuiasRelacionadas"))
-
-                    if vencido:
-                        situacao = "VENCIDO (Guia Aguardando Pagamento)" if tem_guia else "VENCIDO (Sem Guia Emitida)"
-                    else:
-                        situacao = "Em Aberto (Competência Anterior)"
-
-                    pendencias.append({
-                        "competencia": comp_fmt,
-                        "tipo": str(ag.get("tipo") or "Mensal"),
-                        "vencimento": dt_venc.strftime("%d/%m/%Y") if dt_venc else venc_str,
-                        "valor_total": float(valor_total),
-                        "juros_multa": float(juros_multa),
-                        "situacao": situacao,
-                        "guia_existente": num_guia,
-                    })
-            else:
-                if sem_mes_fixo and eh_mes_ref:
+        if competencias:
+            consultadas = 0
+            for item in competencias:
+                comp_raw = str(item.get("id") or item.get("competencia") or "").strip()
+                aaaamm_item = self._competencia_para_aaaamm(comp_raw)
+                if not aaaamm_item:
                     continue
-                valor_total = self._para_decimal(item.get("vlTotal"))
-                if valor_total > 0:
-                    pendencias.append({
-                        "competencia": comp_fmt,
-                        "tipo": "FGTS",
-                        "vencimento": "",
-                        "valor_total": float(valor_total),
-                        "juros_multa": 0.0,
-                        "situacao": "VENCIDO (Sem Guia Emitida)" if eh_anterior else "Em Aberto",
-                        "guia_existente": "",
-                    })
+
+                eh_anterior = bool(aaaamm_ref and aaaamm_item < aaaamm_ref)
+                eh_mes_ref = bool(aaaamm_ref and aaaamm_item == aaaamm_ref)
+                if not eh_anterior and not (sem_mes_fixo and eh_mes_ref):
+                    continue
+
+                if consultadas >= 12 or self._pagina_com_erro_429():
+                    break
+                consultadas += 1
+
+                detalhe = self._obter_detalhe_guia_v2_api(aaaamm_item)
+                comp_fmt = self._aaaamm_para_competencia(aaaamm_item)
+
+                if isinstance(detalhe, dict) and isinstance(detalhe.get("agrupamentos"), list) and detalhe["agrupamentos"]:
+                    for ag in detalhe["agrupamentos"]:
+                        tot = ag.get("totalizador") or {}
+                        valor_total = self._para_decimal(ag.get("totalGuia") or tot.get("vlTotal") or item.get("vlTotal"))
+                        if valor_total <= 0:
+                            continue
+                        juros_multa = (
+                            self._para_decimal(tot.get("vlJuros"))
+                            + self._para_decimal(tot.get("vlMulta"))
+                            + self._para_decimal(tot.get("vlEncargos"))
+                        )
+                        venc_str = str(ag.get("pagamentoAte") or "").strip()
+                        dt_venc = self._parse_data_iso(venc_str)
+                        vencido = bool((dt_venc and dt_venc < hoje_ref) or eh_anterior)
+                        if sem_mes_fixo and eh_mes_ref and not vencido:
+                            continue
+
+                        guia_exist = ag.get("guiaExistente") or {}
+                        num_guia = str(guia_exist.get("numero") or "").strip() if isinstance(guia_exist, dict) else ""
+                        tem_guia = bool(num_guia or ag.get("temGuiasRelacionadas"))
+
+                        if vencido:
+                            situacao = "VENCIDO (Guia Aguardando Pagamento)" if tem_guia else "VENCIDO (Sem Guia Emitida)"
+                        else:
+                            situacao = "Em Aberto (Competência Anterior)"
+
+                        pendencias.append({
+                            "competencia": comp_fmt,
+                            "tipo": str(ag.get("tipo") or "Mensal"),
+                            "vencimento": dt_venc.strftime("%d/%m/%Y") if dt_venc else venc_str,
+                            "valor_total": float(valor_total),
+                            "juros_multa": float(juros_multa),
+                            "situacao": situacao,
+                            "guia_existente": num_guia,
+                        })
+                else:
+                    if sem_mes_fixo and eh_mes_ref:
+                        continue
+                    valor_total = self._para_decimal(item.get("vlTotal"))
+                    if valor_total > 0:
+                        pendencias.append({
+                            "competencia": comp_fmt,
+                            "tipo": "FGTS",
+                            "vencimento": "",
+                            "valor_total": float(valor_total),
+                            "juros_multa": 0.0,
+                            "situacao": "VENCIDO (Sem Guia Emitida)" if eh_anterior else "Em Aberto",
+                            "guia_existente": "",
+                        })
+
+        if not self._pagina_com_erro_429():
+            if self._consultar_api_json("/cobranca/api/folha/verificar-notificacao-debito") is True:
+                pendencias.append({
+                    "competencia": "Notificação",
+                    "tipo": "Notificação de Débito",
+                    "vencimento": "",
+                    "valor_total": 0.0,
+                    "juros_multa": 0.0,
+                    "situacao": "VENCIDO (Notificação com Pagamento Pendente)",
+                    "guia_existente": "",
+                })
+            if self._consultar_api_json("/cobranca/api/folha/verificar-consignados-vencidos") is True:
+                pendencias.append({
+                    "competencia": "Consignado",
+                    "tipo": "Consignado Vencido",
+                    "vencimento": "",
+                    "valor_total": 0.0,
+                    "juros_multa": 0.0,
+                    "situacao": "VENCIDO (Consignado em Atraso)",
+                    "guia_existente": "",
+                })
 
         return pendencias
 

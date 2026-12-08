@@ -153,6 +153,39 @@ def test_verificar_debitos_sem_competencia_referencia_usa_data_atual(tmp_path: P
     assert pendencias[0]["situacao"] == "VENCIDO (Sem Guia Emitida)"
 
 
+def test_obter_detalhe_guia_v2_envia_query_params_obrigatorios_e_alerta_notificacao(tmp_path: Path, monkeypatch):
+    bot = FGTSDigitalBot(_criar_page_mock(), tmp_path)
+    urls_chamadas = []
+
+    def fake_api(url: str):
+        urls_chamadas.append(url)
+        if url == "/cobranca/api/guia-rapida/":
+            return [{"id": "202610", "competencia": "10/2026", "status": "Aberta", "vlTotal": 0.0}]
+        if url.startswith("/cobranca/api/guia-rapida/v2/202610"):
+            return {
+                "agrupamentos": [{
+                    "tipo": "Mensal",
+                    "pagamentoAte": "19/11/2026",
+                    "totalGuia": 1500.0,
+                    "totalizador": {"vlTotal": 1500.0, "vlJuros": 0, "vlMulta": 0, "vlEncargos": 0},
+                }]
+            }
+        if url == "/cobranca/api/folha/verificar-notificacao-debito":
+            return True
+        if url == "/cobranca/api/folha/verificar-consignados-vencidos":
+            return False
+        return None
+
+    monkeypatch.setattr(bot, "_consultar_api_json", fake_api)
+    pendencias = bot.verificar_debitos_em_aberto_vencidos("", hoje=date(2026, 12, 8))
+
+    assert "/cobranca/api/guia-rapida/v2/202610?mensal=true&rescisorio=true&processoTrabalhista=true&consignado=true" in urls_chamadas
+    assert len(pendencias) == 2
+    assert pendencias[0]["competencia"] == "10/2026"
+    assert pendencias[0]["valor_total"] == 1500.0
+    assert pendencias[1]["tipo"] == "Notificação de Débito"
+
+
 def test_gerar_relatorio_vencidos_cria_planilha_apenas_quando_ha_pendencias(tmp_path: Path):
     assert ExcelManager.gerar_relatorio_vencidos([{"cnpj": "12345678000190", "pendencias_vencidas": []}], tmp_path, "11/2026") is None
 
