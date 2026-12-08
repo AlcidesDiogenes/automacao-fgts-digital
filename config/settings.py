@@ -83,6 +83,12 @@ def resolver_caminho(caminho) -> Path:
 HEADLESS = os.getenv("HEADLESS", "false").lower() in ("true", "1", "yes")
 BROWSER_TIMEOUT = int(os.getenv("BROWSER_TIMEOUT", "60"))
 
+# Cadência e proteção contra HTTP 429 (Too Many Requests) no FGTS Digital
+FGTS_INTERVALO_EMPRESA_MIN = float(os.getenv("FGTS_INTERVALO_EMPRESA_MIN", "3.0"))
+FGTS_INTERVALO_EMPRESA_MAX = float(os.getenv("FGTS_INTERVALO_EMPRESA_MAX", "6.0"))
+FGTS_RATE_LIMIT_MAX_TENTATIVAS = int(os.getenv("FGTS_RATE_LIMIT_MAX_TENTATIVAS", "3"))
+FGTS_RATE_LIMIT_BACKOFF_BASE = float(os.getenv("FGTS_RATE_LIMIT_BACKOFF_BASE", "30.0"))
+
 # URLs do Governo
 GOV_BR_SSO_URL = "https://sso.acesso.gov.br"
 FGTS_DIGITAL_URL = "https://fgtsdigital.sistema.gov.br"

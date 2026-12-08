@@ -6,6 +6,7 @@ emissão de guias GFD (com PIX) e download de relatórios de débitos.
 
 import os
 import re
+import random
 import shutil
 import hashlib
 import tempfile
@@ -14,7 +15,7 @@ from pathlib import Path
 from datetime import datetime
 import time
 import threading
-from typing import Dict, Any, List, Optional, Callable
+from typing import Dict, Any, List, Optional, Callable, Tuple
 from playwright.sync_api import Page, TimeoutError as PlaywrightTimeoutError
 
 from src.modules.fgts_digital import selectors as sel
@@ -84,28 +85,161 @@ class FGTSDigitalBot:
         self.ultima_rejeicao: str = ""
         # True quando o portal pediu "Confirma nova emissão?" e o robô cancelou (ADR-0008)
         self.reemissao_bloqueada: bool = False
+        # Controle de HTTP 429 (Too Many Requests) e cancelamento em lote
+        self._rate_limit_detectado: bool = False
+        self._rate_limit_retry_after: Optional[float] = None
+        self._rate_limit_url: str = ""
+        self._evento_parar: Optional[threading.Event] = None
+        self._registrar_listener_rede()
+
+    def _registrar_listener_rede(self) -> None:
+        """Registra listener para detectar respostas HTTP 429 (Too Many Requests) do portal."""
+        try:
+            if hasattr(self.page, "on"):
+                self.page.on("response", self._ao_receber_resposta)
+        except Exception:
+            pass
+
+    def _ao_receber_resposta(self, response: Any) -> None:
+        """Callback de rede: sinaliza imediatamente quando o servidor responde HTTP 429."""
+        try:
+            if getattr(response, "status", None) != 429:
+                return
+            self._rate_limit_detectado = True
+            self._rate_limit_url = str(getattr(response, "url", "") or "")
+            headers = getattr(response, "headers", None) or {}
+            retry_after_raw = headers.get("retry-after") or headers.get("Retry-After")
+            if retry_after_raw is not None:
+                try:
+                    self._rate_limit_retry_after = max(1.0, float(str(retry_after_raw).strip()))
+                except (TypeError, ValueError):
+                    pass
+            logger.warning(f"HTTP 429 (Too Many Requests) detectado em: {self._rate_limit_url or 'FGTS Digital'}")
+        except Exception:
+            pass
+
+    def _limpar_estado_rate_limit(self) -> None:
+        self._rate_limit_detectado = False
+        self._rate_limit_retry_after = None
+        self._rate_limit_url = ""
+
+    def _esperar_com_cancelamento(self, segundos: float) -> bool:
+        """Aguarda `segundos` permitindo interrupção imediata via `self._evento_parar`. Retorna False se cancelado."""
+        if segundos <= 0:
+            return not (self._evento_parar is not None and self._evento_parar.is_set())
+        if self._evento_parar is not None:
+            interrompido = self._evento_parar.wait(timeout=segundos)
+            return not interrompido
+        time.sleep(segundos)
+        return True
+
+    def _pagina_com_erro_429(self) -> bool:
+        """Verifica se houve resposta HTTP 429 ou mensagem de 'Too Many Requests' exibida na página."""
+        if self._rate_limit_detectado:
+            return True
+        try:
+            titulo = (self.page.title() or "").lower()
+            if "429" in titulo or "too many requests" in titulo:
+                self._rate_limit_detectado = True
+                return True
+        except Exception:
+            pass
+        try:
+            corpo = (self.page.inner_text("body") or "").lower()
+            if (
+                "429 too many requests" in corpo
+                or "you have sent too many requests in a given amount of time" in corpo
+            ):
+                self._rate_limit_detectado = True
+                return True
+        except Exception:
+            pass
+        return False
+
+    def _tratar_rate_limit_se_necessario(self, tentativa: int = 1, contexto: str = "") -> bool:
+        """
+        Se HTTP 429 foi detectado, aplica backoff exponencial (respeitando Retry-After quando disponível)
+        e retorna True para indicar que a operação deve ser retentada. Retorna False se não houve 429.
+        """
+        if not self._pagina_com_erro_429():
+            return False
+
+        base = float(getattr(settings, "FGTS_RATE_LIMIT_BACKOFF_BASE", 30.0))
+        espera_backoff = min(300.0, base * (2 ** max(0, tentativa - 1)))
+        retry_after = self._rate_limit_retry_after or 0.0
+        espera = max(espera_backoff, retry_after) + random.uniform(1.0, 5.0)
+        max_tentativas = int(getattr(settings, "FGTS_RATE_LIMIT_MAX_TENTATIVAS", 3))
+
+        sufixo = f" ({contexto})" if contexto else ""
+        logger.warning(
+            f"Rate limit HTTP 429 no FGTS Digital{sufixo}. "
+            f"Aguardando {espera:.0f}s antes de retentar (tentativa {tentativa}/{max_tentativas})..."
+        )
+        self._limpar_estado_rate_limit()
+        self._esperar_com_cancelamento(espera)
+        return True
+
+    def _intervalo_entre_empresas(self) -> float:
+        """Retorna o intervalo (com jitter) entre empresas, lendo parâmetros ou configurações padrão."""
+        params = settings.carregar_parametros()
+        min_s = float(params.get("intervalo_entre_empresas_min", settings.FGTS_INTERVALO_EMPRESA_MIN))
+        max_s = float(params.get("intervalo_entre_empresas_max", settings.FGTS_INTERVALO_EMPRESA_MAX))
+        if max_s < min_s:
+            max_s = min_s
+        return random.uniform(max(0.0, min_s), max(0.0, max_s))
+
+    def verificar_documento_baixado(
+        self,
+        caminho: Path,
+        validacao: Optional[Dict[str, Any]] = None,
+    ) -> Tuple[bool, str]:
+        """
+        Confere fisicamente se o documento foi salvo no disco, não está vazio e é um PDF válido.
+        Quando `validacao` é informado, também valida CNPJ, competência, valor e tipo de relatório.
+        """
+        caminho = Path(caminho)
+        if not caminho.exists() or not caminho.is_file():
+            return False, f"Arquivo não encontrado no disco: {caminho.name}"
+        try:
+            tamanho = caminho.stat().st_size
+        except OSError as e:
+            return False, f"Erro ao acessar arquivo {caminho.name}: {e}"
+        if tamanho <= 0:
+            return False, f"Arquivo baixado está vazio (0 bytes): {caminho.name}"
+
+        if validacao:
+            return validar_pdf_documento(
+                caminho,
+                validacao["cnpj"],
+                validacao["competencia"],
+                valor_esperado=validacao.get("valor"),
+                tipo_relatorio=validacao.get("tipo_relatorio"),
+            )
+
+        try:
+            with open(caminho, "rb") as f:
+                if not f.read(5).startswith(b"%PDF"):
+                    return False, f"Arquivo salvo não possui cabeçalho PDF válido: {caminho.name}"
+        except OSError as e:
+            return False, f"Não foi possível ler {caminho.name}: {e}"
+        return True, ""
 
     def _validar_ou_rejeitar(self, caminho: Path, validacao: Optional[Dict[str, Any]]) -> bool:
         """
-        Confere o conteúdo do PDF salvo. Se reprovado, move para '_rejeitados' dentro da pasta
+        Confere existência física e conteúdo do PDF salvo. Se reprovado, move para '_rejeitados' dentro da pasta
         da empresa (nunca fica com o nome final) e registra o motivo.
         """
-        if not validacao:
-            return True
-        ok, motivo = validar_pdf_documento(
-            caminho,
-            validacao["cnpj"],
-            validacao["competencia"],
-            valor_esperado=validacao.get("valor"),
-            tipo_relatorio=validacao.get("tipo_relatorio"),
-        )
+        ok, motivo = self.verificar_documento_baixado(caminho, validacao=validacao)
         if ok:
             return True
-        destino = caminho.parent / "_rejeitados" / caminho.name
-        destino.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(caminho), str(destino))
+        if caminho.exists() and caminho.is_file():
+            destino = caminho.parent / "_rejeitados" / caminho.name
+            destino.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(caminho), str(destino))
+            logger.error(f"PDF REPROVADO na validação ({motivo}). Arquivo movido para: {destino}")
+        else:
+            logger.error(f"PDF AUSENTE/INVÁLIDO na verificação ({motivo}).")
         self.ultima_rejeicao = f"{caminho.name}: {motivo}"
-        logger.error(f"PDF REPROVADO na validação ({motivo}). Arquivo movido para: {destino}")
         return False
 
     # Observação: locator.is_visible(timeout=...) do Playwright IGNORA o timeout (não espera).
@@ -1164,7 +1298,9 @@ class FGTSDigitalBot:
 
             # 6. Download dos Relatórios Analíticos em PDF (FGTS e Consignado)
             arquivos_baixados = []
+            relatorios_esperados: List[Tuple[str, Path, Dict[str, Any]]] = []
             caminho_rel_fgts = pasta_empresa / nome_rel_fgts
+            relatorios_esperados.append(("FGTS", caminho_rel_fgts, {**validacao_rel, "tipo_relatorio": "fgts"}))
             if self._baixar_relatorio_pdf("FGTS", caminho_rel_fgts, container_mensal=container_mensal, validacao=validacao_rel):
                 arquivos_baixados.append(caminho_rel_fgts.name)
 
@@ -1177,6 +1313,7 @@ class FGTSDigitalBot:
 
                 if tem_consignado:
                     caminho_rel_cons = pasta_empresa / nome_rel_cons
+                    relatorios_esperados.append(("Consignado", caminho_rel_cons, {**validacao_rel, "tipo_relatorio": "consignado"}))
                     if self._baixar_relatorio_pdf("Consignado", caminho_rel_cons, container_mensal=container_mensal, validacao=validacao_rel):
                         arquivos_baixados.append(caminho_rel_cons.name)
             except Exception as e:
@@ -1200,6 +1337,21 @@ class FGTSDigitalBot:
             caminho_guia = pasta_empresa / nome_guia
             validacao_guia = {**validacao_rel, "valor": valor_tela}
 
+            def _conferir_arquivos_pos_guia() -> Tuple[bool, str, List[str]]:
+                """Confere fisicamente no disco se guia e relatórios esperados foram baixados e são válidos."""
+                ok_g, mot_g = self.verificar_documento_baixado(caminho_guia, validacao_guia)
+                rels_faltando: List[str] = []
+                rels_confirmados: List[str] = []
+                for tipo_rel, path_rel, val_rel in relatorios_esperados:
+                    ok_r, mot_r = self.verificar_documento_baixado(path_rel, val_rel)
+                    if ok_r:
+                        rels_confirmados.append(path_rel.name)
+                    else:
+                        rels_faltando.append(f"{tipo_rel} ({mot_r})")
+                if rels_confirmados:
+                    resultado["arquivo_relatorio"] = ", ".join(rels_confirmados)
+                return ok_g, mot_g, rels_faltando
+
             # 7a. Competência já tem guia aguardando pagamento: nunca reemite (ADR-0008).
             #     Reimprime a existente só se o valor da tela for o do relatório (mesma tolerância da ADR-0003).
             relacionadas = self._guias_relacionadas(container_mensal)
@@ -1218,18 +1370,34 @@ class FGTSDigitalBot:
                         f"com o relatório (R$ {fgts_esperado:.2f}). Nada foi reimpresso ou emitido."
                     )
                 elif self._reimprimir_guia(relacionadas[0], caminho_guia, validacao_guia):
-                    resultado["status"] = "Sucesso - Guia Já Emitida (Reimpressa)"
-                    resultado["arquivo_guia"] = caminho_guia.name
-                    resultado["detalhes"] = (
-                        f"Guia {numeros[0]} já estava emitida; reimpressa e validada (Valor: R$ {valor_tela:.2f}). "
-                        f"Nenhuma guia nova foi gerada."
-                    )
+                    ok_g, mot_g, rels_faltando = _conferir_arquivos_pos_guia()
+                    resultado["verificacao_downloads"] = {
+                        "guia_confirmada": ok_g,
+                        "relatorios_confirmados": [r for r in relatorios_esperados if r[1].name in (resultado.get("arquivo_relatorio") or "")],
+                        "relatorios_faltando": rels_faltando,
+                    }
+                    if not ok_g:
+                        resultado["status"] = "Falha na Verificação do PDF (Guia)"
+                        resultado["detalhes"] = f"Guia {numeros[0]} reimpressa, mas arquivo não confirmado no disco: {mot_g}"
+                    else:
+                        resultado["status"] = "Sucesso - Guia Já Emitida (Reimpressa)"
+                        resultado["arquivo_guia"] = caminho_guia.name
+                        aviso_rel = f" (Aviso: relatório(s) não confirmado(s) no disco: {'; '.join(rels_faltando)})" if rels_faltando else ""
+                        if rels_faltando:
+                            logger.warning(f"{cnpj_fmt}: Guia reimpressa, mas faltou relatório no disco: {'; '.join(rels_faltando)}")
+                        resultado["detalhes"] = (
+                            f"Guia {numeros[0]} já estava emitida; reimpressa e validada (Valor: R$ {valor_tela:.2f}). "
+                            f"Nenhuma guia nova foi gerada.{aviso_rel}"
+                        )
                 elif self.ultima_rejeicao:
                     resultado["status"] = "Divergência na Guia Existente (Conferir no Portal)"
                     resultado["detalhes"] = (
                         f"Guia {numeros[0]} já emitida não confere com o relatório ({self.ultima_rejeicao}). "
                         f"Arquivo em '_rejeitados'. Nenhuma guia nova foi gerada."
                     )
+                elif self._pagina_com_erro_429():
+                    resultado["status"] = "Erro - Rate Limit (429)"
+                    resultado["detalhes"] = "Portal retornou HTTP 429 (Too Many Requests) durante reimpressão."
                 else:
                     resultado["status"] = "Guia Existente - Falha na Reimpressão"
                     resultado["detalhes"] = f"Guia {numeros[0]} já emitida; a reimpressão não gerou download. Nenhuma guia nova foi gerada."
@@ -1247,15 +1415,30 @@ class FGTSDigitalBot:
                     "O robô cancelou: nenhuma guia nova foi gerada."
                 )
             elif sucesso_guia:
-                resultado["status"] = "Sucesso - Guia Emitida"
-                resultado["arquivo_guia"] = caminho_guia.name
-                resultado["detalhes"] = f"Guia GFD gerada, salva e validada (Valor: R$ {valor_tela:.2f})."
+                ok_g, mot_g, rels_faltando = _conferir_arquivos_pos_guia()
+                resultado["verificacao_downloads"] = {
+                    "guia_confirmada": ok_g,
+                    "relatorios_faltando": rels_faltando,
+                }
+                if not ok_g:
+                    resultado["status"] = "Falha na Verificação do PDF (Guia)"
+                    resultado["detalhes"] = f"Emissão concluída no portal, mas arquivo da guia não confirmado no disco: {mot_g}"
+                else:
+                    resultado["status"] = "Sucesso - Guia Emitida"
+                    resultado["arquivo_guia"] = caminho_guia.name
+                    aviso_rel = f" (Aviso: relatório(s) não confirmado(s) no disco: {'; '.join(rels_faltando)})" if rels_faltando else ""
+                    if rels_faltando:
+                        logger.warning(f"{cnpj_fmt}: Guia emitida, mas faltou relatório no disco: {'; '.join(rels_faltando)}")
+                    resultado["detalhes"] = f"Guia GFD gerada, salva e validada (Valor: R$ {valor_tela:.2f}).{aviso_rel}"
             elif self.ultima_rejeicao:
                 resultado["status"] = "Falha na Validação do PDF (Guia)"
                 resultado["detalhes"] = (
                     f"A guia foi solicitada no portal, mas o PDF baixado não confere ({self.ultima_rejeicao}). "
                     f"Arquivo movido para '_rejeitados'. Conferir manualmente no FGTS Digital."
                 )
+            elif self._pagina_com_erro_429():
+                resultado["status"] = "Erro - Rate Limit (429)"
+                resultado["detalhes"] = "Portal retornou HTTP 429 (Too Many Requests) durante a emissão da guia."
             else:
                 if arquivos_baixados:
                     resultado["status"] = "Relatórios Baixados (Guia Pendente)"
@@ -1271,8 +1454,12 @@ class FGTSDigitalBot:
 
         except Exception as e:
             logger.error(f"{cnpj_fmt}: Erro durante processamento: {e}")
-            resultado["status"] = "Erro Técnico"
-            resultado["detalhes"] = str(e)
+            if self._pagina_com_erro_429():
+                resultado["status"] = "Erro - Rate Limit (429)"
+                resultado["detalhes"] = f"HTTP 429 (Too Many Requests) no portal: {e}"
+            else:
+                resultado["status"] = "Erro Técnico"
+                resultado["detalhes"] = str(e)
             try:
                 self.page.goto("https://fgtsdigital.sistema.gov.br/portal/servicos", wait_until="domcontentloaded")
             except Exception:
@@ -1300,68 +1487,105 @@ class FGTSDigitalBot:
         """
         resultados = []
         total = len(empresas)
+        max_tentativas_429 = max(1, int(getattr(settings, "FGTS_RATE_LIMIT_MAX_TENTATIVAS", 3)))
 
         modo_txt = "CONFERÊNCIA DE VALORES" if apenas_conferir else "EMISSÃO EM LOTE"
         logger.info(f"Iniciando [{modo_txt}] de {total} empresas para a competência {competencia}...")
 
-        for idx, emp in enumerate(empresas, start=1):
-            if evento_parar is not None and evento_parar.is_set():
-                logger.warning("Execução interrompida pelo usuário.")
-                break
+        self._evento_parar = evento_parar
+        try:
+            for idx, emp in enumerate(empresas, start=1):
+                if evento_parar is not None and evento_parar.is_set():
+                    logger.warning("Execução interrompida pelo usuário.")
+                    break
 
-            cnpj = emp["cnpj"]
-            razao = emp["razao_social"]
-            comp_empresa = emp.get("competencia") or competencia
-            fgts_esperado = float(emp.get("fgts_esperado", 0.0) or 0.0)
+                cnpj = emp["cnpj"]
+                razao = emp["razao_social"]
+                comp_empresa = emp.get("competencia") or competencia
+                fgts_esperado = float(emp.get("fgts_esperado", 0.0) or 0.0)
 
-            if callback_inicio:
-                try:
-                    callback_inicio(idx, total, emp)
-                except Exception:
-                    pass
+                if callback_inicio:
+                    try:
+                        callback_inicio(idx, total, emp)
+                    except Exception:
+                        pass
 
-            logger.info(f"[{idx}/{total}] Processando {emp['cnpj_formatado']} - {razao} (FGTS Esperado: R$ {fgts_esperado:.2f})...")
+                logger.info(f"[{idx}/{total}] Processando {emp['cnpj_formatado']} - {razao} (FGTS Esperado: R$ {fgts_esperado:.2f})...")
 
-            # Troca de perfil
-            troca = self.trocar_perfil(cnpj)
-            if not troca["sucesso"]:
-                res = {
-                    "cnpj": cnpj,
-                    "cnpj_formatado": emp["cnpj_formatado"],
-                    "razao_social": razao,
-                    "competencia": comp_empresa,
-                    "status": troca.get("status", "Erro de Procuração"),
-                    "valor_guia": 0.0,
-                    "fgts_esperado": fgts_esperado,
-                    "diferenca": 0.0,
-                    "arquivo_guia": "",
-                    "arquivo_relatorio": "",
-                    "data_hora": datetime.now().strftime("%d/%m/%Y %H:%M:%S"),
-                    "detalhes": troca.get("motivo", "Procuração não disponível")
-                }
-            else:
-                # Emite a guia e relatórios ou apenas confere valores
-                res = self.emitir_guia_e_relatorios(
-                    cnpj,
-                    razao,
-                    comp_empresa,
-                    fgts_esperado=fgts_esperado,
-                    bloquear_se_divergente=bloquear_se_divergente,
-                    templates_nomes=templates_nomes,
-                    apenas_conferir=apenas_conferir,
-                    exigir_valor_esperado=exigir_valor_esperado
-                )
+                res: Dict[str, Any] = {}
+                for tentativa_429 in range(1, max_tentativas_429 + 1):
+                    if evento_parar is not None and evento_parar.is_set():
+                        break
 
-            resultados.append(res)
+                    # Troca de perfil
+                    troca = self.trocar_perfil(cnpj)
+                    if not troca["sucesso"]:
+                        res = {
+                            "cnpj": cnpj,
+                            "cnpj_formatado": emp["cnpj_formatado"],
+                            "razao_social": razao,
+                            "competencia": comp_empresa,
+                            "status": troca.get("status", "Erro de Procuração"),
+                            "valor_guia": 0.0,
+                            "fgts_esperado": fgts_esperado,
+                            "diferenca": 0.0,
+                            "arquivo_guia": "",
+                            "arquivo_relatorio": "",
+                            "data_hora": datetime.now().strftime("%d/%m/%Y %H:%M:%S"),
+                            "detalhes": troca.get("motivo", "Procuração não disponível")
+                        }
+                        if hasattr(self, "_pagina_com_erro_429") and self._pagina_com_erro_429():
+                            res["status"] = "Erro - Rate Limit (429)"
+                    else:
+                        # Emite a guia e relatórios ou apenas confere valores
+                        res = self.emitir_guia_e_relatorios(
+                            cnpj,
+                            razao,
+                            comp_empresa,
+                            fgts_esperado=fgts_esperado,
+                            bloquear_se_divergente=bloquear_se_divergente,
+                            templates_nomes=templates_nomes,
+                            apenas_conferir=apenas_conferir,
+                            exigir_valor_esperado=exigir_valor_esperado
+                        )
 
-            if callback_progresso:
-                try:
-                    callback_progresso(idx, total, res)
-                except Exception:
-                    pass
+                    pagina_429 = hasattr(self, "_pagina_com_erro_429") and self._pagina_com_erro_429()
+                    if res.get("status") == "Erro - Rate Limit (429)" or pagina_429:
+                        if tentativa_429 < max_tentativas_429 and hasattr(self, "_tratar_rate_limit_se_necessario"):
+                            self._tratar_rate_limit_se_necessario(
+                                tentativa=tentativa_429,
+                                contexto=emp["cnpj_formatado"]
+                            )
+                            if evento_parar is not None and evento_parar.is_set():
+                                break
+                            continue
+                        res["status"] = "Erro - Rate Limit (429)"
+                        res["detalhes"] = (
+                            f"Portal FGTS Digital retornou HTTP 429 (Too Many Requests) após "
+                            f"{max_tentativas_429} tentativa(s). Aguarde alguns minutos antes de retomar."
+                        )
+                    break
 
-            # Pequeno intervalo amigável entre requisições
-            time.sleep(1.0)
+                if res:
+                    resultados.append(res)
+
+                if callback_progresso and res:
+                    try:
+                        callback_progresso(idx, total, res)
+                    except Exception:
+                        pass
+
+                # Intervalo amigável com jitter entre empresas para evitar HTTP 429
+                if idx < total:
+                    if hasattr(self, "_intervalo_entre_empresas") and hasattr(self, "_esperar_com_cancelamento"):
+                        pausa = self._intervalo_entre_empresas()
+                        if not self._esperar_com_cancelamento(pausa):
+                            logger.warning("Execução interrompida pelo usuário durante pausa entre empresas.")
+                            break
+                    else:
+                        time.sleep(0.1)
+        finally:
+            self._evento_parar = None
 
         logger.info(f"Lote concluído: {len(resultados)} de {total} empresas processadas.")
         return resultados
