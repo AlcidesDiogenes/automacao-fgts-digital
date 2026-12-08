@@ -62,6 +62,8 @@ class DCTFWebBot:
             )
         if "Cod=4005" in url or "erroLinux" in url:
             return "ERRO_4005: Instabilidade temporária do servidor da Receita (ERRO_BANCO_CONEXAO)."
+        if "SessaoExpirada.aspx" in url:
+            return "SESSAO_EXPIRADA: A sessão da DCTFWeb expirou (SessaoExpirada.aspx)."
         return None
 
     def _aguardar_saida_captcha(
@@ -272,6 +274,7 @@ class DCTFWebBot:
 
         for tentativa in range(2):
             try:
+                self._fechar_modais_bootbox()
                 self._garantir_outorgantes_habilitado()
                 pg.evaluate(
                     """(docs) => {
@@ -368,24 +371,72 @@ class DCTFWebBot:
             }"""
         )
 
-    def _baixar_darf_linha(self, chk_guia_id: str, pasta_destino: Path, nome_arquivo: str) -> Optional[Path]:
-        """Marca apenas o checkbox da linha informada e baixa o DARF via 'Emitir Guia em Lote'."""
+    def _fechar_modais_bootbox(self) -> None:
+        """Fecha alertas Bootbox (ex.: 'Guias geradas com sucesso em arquivo .zip') na DCTFWeb."""
+        pg = self.dctf_page
+        if pg is None:
+            return
+        try:
+            for _ in range(3):
+                btn_ok = pg.locator(".bootbox.modal.in button.btn-primary:visible, .modal.in button:has-text('OK'):visible").first
+                if btn_ok.count() > 0 and btn_ok.is_visible():
+                    btn_ok.click()
+                    time.sleep(0.5)
+                else:
+                    break
+            # Remove eventual backdrop residual
+            pg.evaluate(
+                "() => { document.querySelectorAll('.modal-backdrop').forEach(e => e.remove()); document.body.classList.remove('modal-open'); }"
+            )
+        except Exception:
+            pass
+
+    def _encontrar_chk_por_documento(self, doc_limpo: str) -> str:
+        """Localiza dinamicamente na tabela atual o id do checkbox _chkGuiaPagamento do documento."""
+        pg = self.dctf_page
+        if pg is None:
+            return ""
+        linhas = self._extrair_linhas_tabela()
+        cand = [ln for ln in linhas if documentos_equivalentes(ln["ni"], doc_limpo)]
+        cand_geral = [ln for ln in cand if "geral" in (ln.get("categoria") or "").lower()]
+        esc = (cand_geral or cand or [None])[0]
+        return esc.get("chk_guia_id", "") if esc else ""
+
+    def _baixar_darf_linha(
+        self,
+        chk_guia_id: str,
+        pasta_destino: Path,
+        nome_arquivo: str,
+        doc_limpo: str = "",
+        competencia: str = "",
+    ) -> Optional[Path]:
+        """Marca apenas o checkbox da linha, baixa o .zip/.pdf da DCTFWeb, extrai o PDF e fecha o modal."""
+        import tempfile
+        import zipfile
+
         pg = self.dctf_page
         assert pg is not None
+        self._fechar_modais_bootbox()
+
+        alvo_id = self._encontrar_chk_por_documento(doc_limpo) if doc_limpo else chk_guia_id
+        if not alvo_id and doc_limpo and competencia:
+            self._pesquisar_lote([doc_limpo], competencia)
+            alvo_id = self._encontrar_chk_por_documento(doc_limpo)
+
         marcou = pg.evaluate(
-            """(alvoId) => {
+            """(idAlvo) => {
                 let achou = false;
                 for (const chk of document.querySelectorAll('input[id$="_chkGuiaPagamento"]')) {
-                    const marcar = chk.id === alvoId;
+                    const marcar = chk.id === idAlvo;
                     if (marcar) achou = true;
                     if (chk.checked !== marcar) chk.click();
                 }
                 return achou;
             }""",
-            chk_guia_id,
+            alvo_id or chk_guia_id,
         )
         if not marcou:
-            logger.warning(f"Checkbox '{chk_guia_id}' não encontrado na tela para emissão do DARF.")
+            logger.warning(f"Checkbox '{alvo_id or chk_guia_id}' não encontrado na tela para emissão do DARF.")
             return None
         time.sleep(0.4)
         pasta_destino.mkdir(parents=True, exist_ok=True)
@@ -395,18 +446,35 @@ class DCTFWebBot:
             with pg.expect_download(timeout=30000) as dl_info:
                 pg.locator(sel.BTN_EMITIR_GUIA_LOTE).click(no_wait_after=True)
             download = dl_info.value
-            download.save_as(str(destino))
+            with tempfile.NamedTemporaryFile(delete=False, suffix=".tmp") as tmp:
+                tmp_path = Path(tmp.name)
+            try:
+                download.save_as(str(tmp_path))
+                if zipfile.is_zipfile(tmp_path):
+                    with zipfile.ZipFile(tmp_path, "r") as zf:
+                        pdfs = [n for n in zf.namelist() if n.lower().endswith(".pdf")]
+                        if not pdfs:
+                            logger.error(f"ZIP baixado da DCTFWeb não contém PDF: {zf.namelist()}")
+                            return None
+                        destino.write_bytes(zf.read(pdfs[0]))
+                else:
+                    destino.write_bytes(tmp_path.read_bytes())
+            finally:
+                if tmp_path.exists():
+                    tmp_path.unlink(missing_ok=True)
         except Exception as exc:
             logger.error(f"Falha ao baixar DARF ({nome_arquivo}): {exc}")
             return None
         finally:
+            self._aguardar_processamento(timeout_ms=10000)
+            self._fechar_modais_bootbox()
             try:
                 pg.evaluate(
-                    """(alvoId) => {
-                        const chk = document.getElementById(alvoId);
+                    """(idAlvo) => {
+                        const chk = document.getElementById(idAlvo);
                         if (chk && chk.checked) chk.click();
                     }""",
-                    chk_guia_id,
+                    alvo_id or chk_guia_id,
                 )
             except Exception:
                 pass
@@ -639,7 +707,13 @@ class DCTFWebBot:
                         nome_darf = f"DARF INSS - {comp_arquivo}.pdf"
                         caminho_darf = None
                         if escolhida["chk_guia_id"]:
-                            caminho_darf = self._baixar_darf_linha(escolhida["chk_guia_id"], pasta_emp, nome_darf)
+                            caminho_darf = self._baixar_darf_linha(
+                                escolhida["chk_guia_id"],
+                                pasta_emp,
+                                nome_darf,
+                                doc_limpo=doc_limpo,
+                                competencia=competencia,
+                            )
                         if baixar_recibo and escolhida["btn_recibo_id"]:
                             self._baixar_pdf_botao(escolhida["btn_recibo_id"], pasta_emp, f"Recibo DCTFWeb - {comp_arquivo}.pdf")
 
