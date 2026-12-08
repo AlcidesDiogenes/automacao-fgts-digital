@@ -145,8 +145,7 @@ class DCTFWebBot:
                 if tem_desafio:
                     break
 
-            clicou_cert = False
-            logger.info("Aguardando Gov.br / resolução de captcha e seleção de certificado pelo usuário...")
+            logger.info("Tela Gov.br aberta! Clique em 'Seu certificado digital' e selecione o certificado no Chrome...")
             inicio = time.monotonic()
             while time.monotonic() - inicio < 180:
                 if evento_parar and evento_parar.is_set():
@@ -156,17 +155,6 @@ class DCTFWebBot:
                     logger.error(erro)
                     return False
                 url_atual = (pg.url or "").lower()
-                if "sso.acesso.gov.br" in url_atual and not clicou_cert:
-                    try:
-                        pg.wait_for_load_state("domcontentloaded", timeout=15000)
-                        time.sleep(2.5)
-                        btn_cert = pg.locator(sel.BTN_GOVBR_CERTIFICADO).first
-                        if btn_cert.is_visible(timeout=3000):
-                            logger.info("Clicando em 'Seu certificado digital' no Gov.br...")
-                            btn_cert.click()
-                            clicou_cert = True
-                    except Exception:
-                        pass
                 if "cav.receita.fazenda.gov.br/ecac" in url_atual and "autenticacao" not in url_atual:
                     break
                 time.sleep(1.0)
