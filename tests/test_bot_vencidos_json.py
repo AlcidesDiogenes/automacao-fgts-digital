@@ -93,6 +93,34 @@ def test_verificar_debitos_em_aberto_vencidos_identifica_mes_anterior_e_guia(tmp
     assert pendencias[1]["juros_multa"] == 35.00
 
 
+def test_verificar_debitos_ignora_competencia_atual_mm_aaaa_e_valores_zerados(tmp_path: Path):
+    bot = FGTSDigitalBot(_criar_page_mock(), tmp_path)
+    bot._cache_api_competencias = [
+        {"competencia": "11/2026", "status": "Aberta", "vlTotal": 0.0},
+        {"competencia": "10/2026", "status": "Aberta", "vlTotal": 0.0},
+        {"competencia": "09/2026", "status": "Aberta", "vlTotal": 500.0},
+    ]
+    bot._cache_api_guia_v2 = {
+        "202610": {"agrupamentos": []},
+        "202609": {
+            "agrupamentos": [{
+                "tipo": "Mensal",
+                "pagamentoAte": "2026-10-20",
+                "totalGuia": 500.0,
+                "totalizador": {"vlTotal": 500.0, "vlJuros": 10.0, "vlMulta": 5.0, "vlEncargos": 0.0},
+                "guiaExistente": None,
+                "temGuiasRelacionadas": False,
+            }]
+        },
+    }
+
+    pendencias = bot.verificar_debitos_em_aberto_vencidos("11/2026", hoje=date(2026, 12, 8))
+
+    assert len(pendencias) == 1
+    assert pendencias[0]["competencia"] == "09/2026"
+    assert pendencias[0]["valor_total"] == 500.0
+
+
 def test_gerar_relatorio_vencidos_cria_planilha_apenas_quando_ha_pendencias(tmp_path: Path):
     assert ExcelManager.gerar_relatorio_vencidos([{"cnpj": "12345678000190", "pendencias_vencidas": []}], tmp_path, "11/2026") is None
 

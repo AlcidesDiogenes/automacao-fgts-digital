@@ -341,11 +341,20 @@ class FGTSDigitalBot:
 
     @staticmethod
     def _competencia_para_aaaamm(competencia: str) -> str:
-        """Converte 'MM/AAAA' (ou 'MM-AAAA') para 'AAAAMM'."""
-        m = re.match(r"^\s*(\d{1,2})[/-](\d{4})\s*$", str(competencia or ""))
-        if not m:
-            return ""
-        return f"{m.group(2)}{int(m.group(1)):02d}"
+        """Converte 'MM/AAAA', 'AAAA-MM', 'AAAAMM' ou 'MMAAAA' para 'AAAAMM'."""
+        txt = str(competencia or "").strip()
+        m_br = re.match(r"^(\d{1,2})[/-](\d{4})$", txt)
+        if m_br:
+            return f"{m_br.group(2)}{int(m_br.group(1)):02d}"
+        m_iso = re.match(r"^(\d{4})[/-](\d{1,2})$", txt)
+        if m_iso:
+            return f"{m_iso.group(1)}{int(m_iso.group(2)):02d}"
+        dig = re.sub(r"\D", "", txt)
+        if re.match(r"^(19|20)\d{2}(0[1-9]|1[0-3])$", dig):
+            return dig
+        if re.match(r"^(0[1-9]|1[0-3])(19|20)\d{2}$", dig):
+            return f"{dig[2:]}{dig[:2]}"
+        return ""
 
     @staticmethod
     def _aaaamm_para_competencia(aaaamm: str) -> str:
@@ -468,15 +477,13 @@ class FGTSDigitalBot:
         consultadas = 0
         for item in competencias:
             comp_raw = str(item.get("competencia") or "").strip()
-            aaaamm_item = re.sub(r"\D", "", comp_raw)
-            if len(aaaamm_item) != 6:
-                aaaamm_item = self._competencia_para_aaaamm(comp_raw)
+            aaaamm_item = self._competencia_para_aaaamm(comp_raw)
             if not aaaamm_item:
                 continue
 
-            # Pula a competência atual se ela ainda não estiver vencida (será tratada normalmente no fluxo)
+            # Pula a competência atual (ou futuras) se ainda não estiver vencida
             eh_anterior = bool(aaaamm_ref and aaaamm_item < aaaamm_ref)
-            if not eh_anterior and aaaamm_item == aaaamm_ref:
+            if not eh_anterior:
                 continue
 
             if consultadas >= 12 or self._pagina_com_erro_429():
@@ -490,6 +497,8 @@ class FGTSDigitalBot:
                 for ag in detalhe["agrupamentos"]:
                     tot = ag.get("totalizador") or {}
                     valor_total = self._para_decimal(ag.get("totalGuia") or tot.get("vlTotal") or item.get("vlTotal"))
+                    if valor_total <= 0:
+                        continue
                     juros_multa = (
                         self._para_decimal(tot.get("vlJuros"))
                         + self._para_decimal(tot.get("vlMulta"))
@@ -519,7 +528,7 @@ class FGTSDigitalBot:
                     })
             else:
                 valor_total = self._para_decimal(item.get("vlTotal"))
-                if valor_total > 0 or eh_anterior:
+                if valor_total > 0:
                     pendencias.append({
                         "competencia": comp_fmt,
                         "tipo": "FGTS",
