@@ -1,7 +1,7 @@
 ; Script de instalador profissional para Inno Setup 6
-; Sistema: Automação FGTS Digital
+; Sistema: Automações de Encargos (FGTS Digital + INSS / e-CAC)
 
-#define MyAppName "Automação FGTS Digital"
+#define MyAppName "Automações de Encargos (FGTS + INSS)"
 #define MyAppVersion "1.0.2"
 #define MyAppPublisher "Alcides Diógenes"
 #define MyAppURL "https://github.com/AlcidesDiogenes/automacao-fgts-digital"
@@ -17,11 +17,11 @@ AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}
 AppSupportURL={#MyAppURL}
 AppUpdatesURL={#MyAppURL}
-DefaultDirName={autopf}\FGTS Digital
+DefaultDirName={autopf}\Automacoes de Encargos
 DefaultGroupName={#MyAppName}
 AllowNoIcons=yes
 OutputDir=..\dist_installer
-OutputBaseFilename=FGTS_Digital_Instalador_v1.0.2
+OutputBaseFilename=Automacoes_Encargos_Instalador_v1.0.2
 SetupIconFile=..\assets\icon.ico
 WizardImageFile=..\assets\wizard_welcome.bmp
 WizardSmallImageFile=..\assets\wizard_header.bmp

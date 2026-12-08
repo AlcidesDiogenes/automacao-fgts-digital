@@ -41,7 +41,7 @@ class FGTSDigitalApp(ctk.CTk):
     def __init__(self):
         super().__init__()
 
-        self.title("Automação FGTS Digital")
+        self.title("Automações de Encargos — FGTS Digital & INSS (e-CAC)")
         self.geometry("1180x780")
         self.minsize(980, 580)
 

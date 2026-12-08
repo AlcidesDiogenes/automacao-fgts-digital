@@ -35,4 +35,4 @@ def test_atualizacao_apaga_o_relatorio_real_das_versoes_antigas():
 def test_versao_do_instalador_igual_a_do_app():
     m = re.search(r'#define MyAppVersion "([^"]+)"', ISS)
     assert m and m.group(1) == VERSION
-    assert f"OutputBaseFilename=FGTS_Digital_Instalador_v{VERSION}" in ISS
+    assert f"OutputBaseFilename=Automacoes_Encargos_Instalador_v{VERSION}" in ISS
