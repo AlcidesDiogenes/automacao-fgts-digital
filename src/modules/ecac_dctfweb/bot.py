@@ -120,9 +120,19 @@ class DCTFWebBot:
             logger.error(erro)
             return False
 
-        # Se redirecionou para login, tenta apenas acionar o fluxo Gov.br se estiver na tela inicial
+        # Se redirecionou para login, clica automaticamente em 'Entrar com gov.br' e 'Seu certificado digital'
         if "autenticacao/login" in (pg.url or "").lower():
-            logger.warning("e-CAC não autenticado. Aguardando login no Chrome (Gov.br + Certificado)...")
+            logger.info("Tela de login do e-CAC detectada. Clicando em 'Entrar com gov.br'...")
+            try:
+                btn_gov = pg.locator(sel.BTN_ECAC_GOVBR).first
+                if btn_gov.is_visible(timeout=5000):
+                    btn_gov.click()
+                    time.sleep(2.0)
+            except Exception as exc:
+                logger.warning(f"Não foi possível clicar em 'Entrar com gov.br': {exc}")
+
+            clicou_cert = False
+            logger.info("Aguardando Gov.br / resolução de captcha e seleção de certificado pelo usuário...")
             inicio = time.monotonic()
             while time.monotonic() - inicio < 180:
                 if evento_parar and evento_parar.is_set():
@@ -131,7 +141,17 @@ class DCTFWebBot:
                 if erro:
                     logger.error(erro)
                     return False
-                if "cav.receita.fazenda.gov.br/ecac" in (pg.url or "").lower() and "autenticacao" not in (pg.url or "").lower():
+                url_atual = (pg.url or "").lower()
+                if "sso.acesso.gov.br" in url_atual and not clicou_cert:
+                    try:
+                        btn_cert = pg.locator(sel.BTN_GOVBR_CERTIFICADO).first
+                        if btn_cert.is_visible(timeout=1500):
+                            logger.info("Clicando em 'Seu certificado digital' no Gov.br...")
+                            btn_cert.click()
+                            clicou_cert = True
+                    except Exception:
+                        pass
+                if "cav.receita.fazenda.gov.br/ecac" in url_atual and "autenticacao" not in url_atual:
                     break
                 time.sleep(1.0)
             else:

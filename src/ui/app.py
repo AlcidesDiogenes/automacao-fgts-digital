@@ -48,7 +48,7 @@ class FGTSDigitalApp(ctk.CTk):
         # Configura identificador do processo no Windows para agrupar e exibir o ícone correto na barra de tarefas
         try:
             import ctypes
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("br.gov.fgtsdigital.automacao")
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("br.gov.automacoes.encargos")
         except Exception:
             pass
 
@@ -169,7 +169,7 @@ class FGTSDigitalApp(ctk.CTk):
 
         lbl_logo_icon = ctk.CTkLabel(
             brand_box,
-            text="⚡ FGTS DIGITAL",
+            text="⚡ ENCARGOS",
             font=ctk.CTkFont(family=FONTE_FAMILIA, size=18, weight="bold"),
             text_color="#38BDF8"
         )
@@ -177,7 +177,7 @@ class FGTSDigitalApp(ctk.CTk):
 
         lbl_logo_sub = ctk.CTkLabel(
             brand_box,
-            text="Automação de Encargos",
+            text="FGTS Digital · INSS (e-CAC)",
             font=ctk.CTkFont(family=FONTE_FAMILIA, size=11),
             text_color="#94A3B8"
         )
@@ -2440,7 +2440,7 @@ class FGTSDigitalApp(ctk.CTk):
         nome_arquivo = info.get("nome_arquivo", f"FGTS_Digital_Instalador_v{versao_remota}.exe")
 
         janela = ctk.CTkToplevel(self)
-        janela.title("Atualização do Sistema - FGTS Digital")
+        janela.title("Atualização do Sistema - Automações de Encargos")
         janela.geometry("540x440")
         janela.resizable(False, False)
         janela.transient(self)

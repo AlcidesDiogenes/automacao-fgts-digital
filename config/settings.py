@@ -35,7 +35,7 @@ def _resolver_pasta_dados() -> Path:
         teste.unlink()
         return padrao
     except (PermissionError, OSError):
-        appdata = Path(os.getenv("LOCALAPPDATA", str(Path.home()))) / "FGTS Digital" / "data"
+        appdata = Path(os.getenv("LOCALAPPDATA", str(Path.home()))) / "Automacoes de Encargos" / "data"
         appdata.mkdir(parents=True, exist_ok=True)
         return appdata
 
@@ -56,7 +56,7 @@ def _resolver_parametros_path() -> Path:
         teste.unlink()
         return padrao
     except (PermissionError, OSError):
-        appdata_cfg = Path(os.getenv("LOCALAPPDATA", str(Path.home()))) / "FGTS Digital" / "config"
+        appdata_cfg = Path(os.getenv("LOCALAPPDATA", str(Path.home()))) / "Automacoes de Encargos" / "config"
         appdata_cfg.mkdir(parents=True, exist_ok=True)
         return appdata_cfg / "parametros.json"
 
