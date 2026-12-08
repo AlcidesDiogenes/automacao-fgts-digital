@@ -143,3 +143,57 @@ def test_processar_lote_retenta_quando_recebe_429(tmp_path: Path, monkeypatch):
     assert chamadas["troca"] == 2
     assert len(resultados) == 1
     assert resultados[0]["status"] == "Sucesso - Guia Emitida"
+
+
+# ---------------------------------------------------------------------------
+# Verificação de guia já existente na pasta de saída
+# ---------------------------------------------------------------------------
+
+def test_processar_lote_nao_gera_outro_quando_pasta_tem_pdf_mesmo_valor(tmp_path: Path, monkeypatch):
+    bot = FGTSDigitalBot(_criar_page_mock(), tmp_path)
+    caminhos = bot._montar_caminhos_empresa("12345678000190", "Empresa Teste", "10/2026")
+    gerar_pdf(
+        caminhos["caminho_guia"],
+        ["Guia FGTS 12.345.678/0001-90", "Competencia 10/2026", "Valor R$ 1.500,00"],
+    )
+
+    chamadas = {"portal": 0}
+    monkeypatch.setattr(bot, "trocar_perfil", lambda _cnpj: chamadas.__setitem__("portal", chamadas["portal"] + 1))
+
+    resultados = bot.processar_lote(
+        [{
+            "cnpj": "12345678000190",
+            "cnpj_formatado": "12.345.678/0001-90",
+            "razao_social": "Empresa Teste",
+            "fgts_esperado": 1500.0,
+        }],
+        competencia="10/2026",
+    )
+
+    assert chamadas["portal"] == 0
+    assert len(resultados) == 1
+    assert resultados[0]["status"] == "Sucesso - Guia Já Existente na Pasta (Mesmo Valor)"
+    assert resultados[0]["arquivo_guia"] == caminhos["nome_guia"]
+
+
+def test_verificar_pasta_detecta_valor_diferente_e_move_para_anteriores(tmp_path: Path):
+    bot = FGTSDigitalBot(_criar_page_mock(), tmp_path)
+    caminhos = bot._montar_caminhos_empresa("12345678000190", "Empresa Teste", "10/2026")
+    gerar_pdf(
+        caminhos["caminho_guia"],
+        ["Guia FGTS 12.345.678/0001-90", "Competencia 10/2026", "Valor R$ 1.200,00"],
+    )
+
+    check = bot._verificar_guia_existente_na_pasta(
+        caminhos["caminho_guia"], "12345678000190", "10/2026", 1500.0
+    )
+    assert check["existe"] is True
+    assert check["mesmo_valor"] is False
+    assert "valor diferente" in check["motivo"]
+
+    destino = bot._arquivar_guia_anterior(caminhos["caminho_guia"])
+    assert destino is not None
+    assert destino.exists()
+    assert destino.parent.name == "_anteriores"
+    assert not caminhos["caminho_guia"].exists()
+

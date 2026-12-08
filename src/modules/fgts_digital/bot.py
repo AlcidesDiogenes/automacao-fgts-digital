@@ -224,6 +224,88 @@ class FGTSDigitalBot:
             return False, f"Não foi possível ler {caminho.name}: {e}"
         return True, ""
 
+    def _montar_caminhos_empresa(
+        self,
+        cnpj_limpo: str,
+        razao_social: str,
+        competencia: str,
+        templates_nomes: Optional[Dict[str, str]] = None,
+    ) -> Dict[str, Any]:
+        """Monta a pasta da empresa e os caminhos dos documentos conforme o padrão configurado."""
+        comp_pasta = competencia.replace("/", "-")
+        razao_sanitizada = sanitizar_nome_arquivo(razao_social)[:40]
+        pasta_empresa = self.output_base_dir / comp_pasta / f"{cnpj_limpo}_{razao_sanitizada}"
+
+        tpls = {
+            "guia": "FGTS - Competencia",
+            "relatorio_fgts": "RE FGTS - Competencia",
+            "relatorio_consignado": "Consignado FGTS - Competencia",
+            **(templates_nomes or {}),
+        }
+        ctx = {"cnpj": cnpj_limpo, "razao_social": razao_social, "competencia": competencia}
+        nome_guia = formatar_nome_documento(tpls.get("guia", "FGTS - Competencia"), ctx)
+        nome_rel_fgts = formatar_nome_documento(tpls.get("relatorio_fgts", "RE FGTS - Competencia"), ctx)
+        nome_rel_cons = formatar_nome_documento(tpls.get("relatorio_consignado", "Consignado FGTS - Competencia"), ctx)
+        return {
+            "pasta_empresa": pasta_empresa,
+            "nome_guia": nome_guia,
+            "nome_rel_fgts": nome_rel_fgts,
+            "nome_rel_cons": nome_rel_cons,
+            "caminho_guia": pasta_empresa / nome_guia,
+            "caminho_rel_fgts": pasta_empresa / nome_rel_fgts,
+            "caminho_rel_cons": pasta_empresa / nome_rel_cons,
+        }
+
+    def _verificar_guia_existente_na_pasta(
+        self,
+        caminho_guia: Path,
+        cnpj_limpo: str,
+        competencia: str,
+        valor_referencia: float,
+    ) -> Dict[str, Any]:
+        """
+        Verifica se já existe PDF de guia salvo na pasta da empresa.
+        Retorna dict com `existe`, `mesmo_valor` e `motivo`.
+        """
+        caminho_guia = Path(caminho_guia)
+        if not caminho_guia.exists() or not caminho_guia.is_file():
+            return {"existe": False, "mesmo_valor": False, "motivo": ""}
+
+        ok_base, motivo_base = self.verificar_documento_baixado(
+            caminho_guia,
+            validacao={"cnpj": cnpj_limpo, "competencia": competencia},
+        )
+        if not ok_base:
+            return {"existe": True, "mesmo_valor": False, "motivo": motivo_base}
+
+        if valor_referencia and valor_referencia > 0:
+            ok_valor, motivo_valor = self.verificar_documento_baixado(
+                caminho_guia,
+                validacao={"cnpj": cnpj_limpo, "competencia": competencia, "valor": valor_referencia},
+            )
+            if ok_valor:
+                return {"existe": True, "mesmo_valor": True, "motivo": ""}
+            return {
+                "existe": True,
+                "mesmo_valor": False,
+                "motivo": f"PDF existente na pasta possui valor diferente de R$ {valor_referencia:.2f} ({motivo_valor})",
+            }
+
+        return {"existe": True, "mesmo_valor": False, "motivo": "Sem valor de referência para comparar PDF existente"}
+
+    def _arquivar_guia_anterior(self, caminho_guia: Path) -> Optional[Path]:
+        """Move um PDF de guia anterior com valor divergente para a subpasta `_anteriores/`."""
+        caminho_guia = Path(caminho_guia)
+        if not caminho_guia.exists() or not caminho_guia.is_file():
+            return None
+        pasta_anteriores = caminho_guia.parent / "_anteriores"
+        pasta_anteriores.mkdir(parents=True, exist_ok=True)
+        carimbo = datetime.now().strftime("%Y%m%d_%H%M%S")
+        destino = pasta_anteriores / f"{caminho_guia.stem}_{carimbo}{caminho_guia.suffix}"
+        shutil.move(str(caminho_guia), str(destino))
+        logger.warning(f"Guia anterior com valor diferente movida para: {destino}")
+        return destino
+
     def _validar_ou_rejeitar(self, caminho: Path, validacao: Optional[Dict[str, Any]]) -> bool:
         """
         Confere existência física e conteúdo do PDF salvo. Se reprovado, move para '_rejeitados' dentro da pasta
@@ -1102,26 +1184,11 @@ class FGTSDigitalBot:
         self.ultima_rejeicao = ""
         self.reemissao_bloqueada = False
         validacao_rel = {"cnpj": cnpj_limpo, "competencia": competencia}
-        comp_pasta = competencia.replace("/", "-")
-        razao_sanitizada = sanitizar_nome_arquivo(razao_social)[:40]
-
-        pasta_empresa = self.output_base_dir / comp_pasta / f"{cnpj_limpo}_{razao_sanitizada}"
-
-        # Padrões de nomenclatura configuráveis
-        tpls = {
-            "guia": "FGTS - Competencia",
-            "relatorio_fgts": "RE FGTS - Competencia",
-            "relatorio_consignado": "Consignado FGTS - Competencia",
-            **(templates_nomes or {})
-        }
-        ctx = {
-            "cnpj": cnpj_limpo,
-            "razao_social": razao_social,
-            "competencia": competencia
-        }
-        nome_guia = formatar_nome_documento(tpls.get("guia", "FGTS - Competencia"), ctx)
-        nome_rel_fgts = formatar_nome_documento(tpls.get("relatorio_fgts", "RE FGTS - Competencia"), ctx)
-        nome_rel_cons = formatar_nome_documento(tpls.get("relatorio_consignado", "Consignado FGTS - Competencia"), ctx)
+        caminhos = self._montar_caminhos_empresa(cnpj_limpo, razao_social, competencia, templates_nomes)
+        pasta_empresa = caminhos["pasta_empresa"]
+        nome_guia = caminhos["nome_guia"]
+        nome_rel_fgts = caminhos["nome_rel_fgts"]
+        nome_rel_cons = caminhos["nome_rel_cons"]
 
         resultado = {
             "cnpj": cnpj_limpo,
@@ -1296,6 +1363,38 @@ class FGTSDigitalBot:
                     time.sleep(1.0)
                     return resultado
 
+            # 5c. Verifica se a pasta de saída já possui PDF da guia para esta empresa/competência
+            aviso_substituicao = ""
+            caminho_guia_existente = pasta_empresa / nome_guia
+            if valor_tela > 0:
+                check_pasta = self._verificar_guia_existente_na_pasta(
+                    caminho_guia_existente, cnpj_limpo, competencia, valor_tela
+                )
+                if check_pasta["existe"] and check_pasta["mesmo_valor"]:
+                    resultado["status"] = "Sucesso - Guia Já Existente na Pasta (Mesmo Valor)"
+                    resultado["arquivo_guia"] = caminho_guia_existente.name
+                    caminho_rel_existente = pasta_empresa / nome_rel_fgts
+                    if self.verificar_documento_baixado(caminho_rel_existente, {**validacao_rel, "tipo_relatorio": "fgts"})[0]:
+                        resultado["arquivo_relatorio"] = caminho_rel_existente.name
+                    resultado["detalhes"] = (
+                        f"Guia já salva na pasta ({caminho_guia_existente.name}) confere com o valor R$ {valor_tela:.2f}. "
+                        f"Nenhum novo arquivo foi gerado."
+                    )
+                    logger.info(f"{cnpj_fmt}: {resultado['detalhes']}")
+                    self.page.goto("https://fgtsdigital.sistema.gov.br/portal/servicos", wait_until="domcontentloaded")
+                    time.sleep(1.0)
+                    return resultado
+                if check_pasta["existe"] and not check_pasta["mesmo_valor"]:
+                    destino_ant = self._arquivar_guia_anterior(caminho_guia_existente)
+                    if destino_ant:
+                        aviso_substituicao = (
+                            f" AVISO: {check_pasta['motivo']}; "
+                            f"arquivo antigo movido para '_anteriores/{destino_ant.name}' e nova guia gerada."
+                        )
+                    else:
+                        aviso_substituicao = f" AVISO: {check_pasta['motivo']}; nova guia gerada."
+                    logger.warning(f"{cnpj_fmt}:{aviso_substituicao}")
+
             # 6. Download dos Relatórios Analíticos em PDF (FGTS e Consignado)
             arquivos_baixados = []
             relatorios_esperados: List[Tuple[str, Path, Dict[str, Any]]] = []
@@ -1387,7 +1486,7 @@ class FGTSDigitalBot:
                             logger.warning(f"{cnpj_fmt}: Guia reimpressa, mas faltou relatório no disco: {'; '.join(rels_faltando)}")
                         resultado["detalhes"] = (
                             f"Guia {numeros[0]} já estava emitida; reimpressa e validada (Valor: R$ {valor_tela:.2f}). "
-                            f"Nenhuma guia nova foi gerada.{aviso_rel}"
+                            f"Nenhuma guia nova foi gerada.{aviso_rel}{aviso_substituicao}"
                         )
                 elif self.ultima_rejeicao:
                     resultado["status"] = "Divergência na Guia Existente (Conferir no Portal)"
@@ -1429,7 +1528,7 @@ class FGTSDigitalBot:
                     aviso_rel = f" (Aviso: relatório(s) não confirmado(s) no disco: {'; '.join(rels_faltando)})" if rels_faltando else ""
                     if rels_faltando:
                         logger.warning(f"{cnpj_fmt}: Guia emitida, mas faltou relatório no disco: {'; '.join(rels_faltando)}")
-                    resultado["detalhes"] = f"Guia GFD gerada, salva e validada (Valor: R$ {valor_tela:.2f}).{aviso_rel}"
+                    resultado["detalhes"] = f"Guia GFD gerada, salva e validada (Valor: R$ {valor_tela:.2f}).{aviso_rel}{aviso_substituicao}"
             elif self.ultima_rejeicao:
                 resultado["status"] = "Falha na Validação do PDF (Guia)"
                 resultado["detalhes"] = (
@@ -1511,6 +1610,54 @@ class FGTSDigitalBot:
                         pass
 
                 logger.info(f"[{idx}/{total}] Processando {emp['cnpj_formatado']} - {razao} (FGTS Esperado: R$ {fgts_esperado:.2f})...")
+
+                # Pré-checagem na pasta de saída: se já existe PDF com o mesmo valor esperado, não gera outro nem acessa o portal
+                if (
+                    not apenas_conferir
+                    and fgts_esperado > 0
+                    and hasattr(self, "_montar_caminhos_empresa")
+                    and hasattr(self, "_verificar_guia_existente_na_pasta")
+                ):
+                    cnpj_limpo_emp = limpar_cnpj(cnpj)
+                    caminhos_emp = self._montar_caminhos_empresa(cnpj_limpo_emp, razao, comp_empresa, templates_nomes)
+                    check_pre = self._verificar_guia_existente_na_pasta(
+                        caminhos_emp["caminho_guia"], cnpj_limpo_emp, comp_empresa, fgts_esperado
+                    )
+                    if check_pre["existe"] and check_pre["mesmo_valor"]:
+                        rel_ok = self.verificar_documento_baixado(
+                            caminhos_emp["caminho_rel_fgts"],
+                            {"cnpj": cnpj_limpo_emp, "competencia": comp_empresa, "tipo_relatorio": "fgts"},
+                        )[0]
+                        res_existente = {
+                            "cnpj": cnpj,
+                            "cnpj_formatado": emp["cnpj_formatado"],
+                            "razao_social": razao,
+                            "competencia": comp_empresa,
+                            "status": "Sucesso - Guia Já Existente na Pasta (Mesmo Valor)",
+                            "valor_guia": fgts_esperado,
+                            "fgts_esperado": fgts_esperado,
+                            "diferenca": 0.0,
+                            "arquivo_guia": caminhos_emp["nome_guia"],
+                            "arquivo_relatorio": caminhos_emp["nome_rel_fgts"] if rel_ok else "",
+                            "data_hora": datetime.now().strftime("%d/%m/%Y %H:%M:%S"),
+                            "detalhes": (
+                                f"Guia já salva na pasta ({caminhos_emp['nome_guia']}) confere com o valor esperado "
+                                f"R$ {fgts_esperado:.2f}. Portal não acessado; nenhum arquivo novo gerado."
+                            ),
+                        }
+                        logger.info(f"[{idx}/{total}] {emp['cnpj_formatado']}: {res_existente['detalhes']}")
+                        resultados.append(res_existente)
+                        if callback_progresso:
+                            try:
+                                callback_progresso(idx, total, res_existente)
+                            except Exception:
+                                pass
+                        continue
+                    if check_pre["existe"] and not check_pre["mesmo_valor"]:
+                        logger.warning(
+                            f"[{idx}/{total}] {emp['cnpj_formatado']}: {check_pre['motivo']}. "
+                            f"Acessando portal para gerar guia atualizada..."
+                        )
 
                 res: Dict[str, Any] = {}
                 for tentativa_429 in range(1, max_tentativas_429 + 1):
