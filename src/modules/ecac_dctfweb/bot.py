@@ -84,10 +84,13 @@ class DCTFWebBot:
         while time.monotonic() - inicio < timeout_segundos:
             if evento_parar and evento_parar.is_set():
                 return False
+            try:
+                pg.wait_for_timeout(1000)
+            except Exception:
+                time.sleep(1.0)
             if "ListaDctfs.aspx" in (pg.url or ""):
                 logger.info("Captcha concluído pelo usuário. ListaDctfs.aspx carregada.")
                 return True
-            time.sleep(1.0)
         logger.error("Tempo esgotado aguardando resolução manual do Captcha.aspx na DCTFWeb.")
         return False
 
