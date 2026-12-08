@@ -460,15 +460,22 @@ class FGTSDigitalBot:
 
     def verificar_debitos_em_aberto_vencidos(
         self,
-        competencia_referencia: str,
+        competencia_referencia: str = "",
         hoje: Optional[date] = None,
     ) -> List[Dict[str, Any]]:
         """
         Verifica via API interna do portal se há competências em aberto anteriores à atual
         ou com vencimento ultrapassado (ex.: FGTS do mês passado esquecido/vencido).
+        Quando `competencia_referencia` está vazio, usa o mês/ano da data atual como referência
+        e inclui até o mês atual caso seu vencimento já tenha passado.
         """
         hoje_ref = hoje or date.today()
-        aaaamm_ref = self._competencia_para_aaaamm(competencia_referencia)
+        sem_mes_fixo = not bool(str(competencia_referencia or "").strip())
+        aaaamm_ref = (
+            f"{hoje_ref.year}{hoje_ref.month:02d}"
+            if sem_mes_fixo
+            else self._competencia_para_aaaamm(competencia_referencia)
+        )
         competencias = self._obter_competencias_abertas_api()
         if not competencias:
             return []
@@ -481,9 +488,9 @@ class FGTSDigitalBot:
             if not aaaamm_item:
                 continue
 
-            # Pula a competência atual (ou futuras) se ainda não estiver vencida
             eh_anterior = bool(aaaamm_ref and aaaamm_item < aaaamm_ref)
-            if not eh_anterior:
+            eh_mes_ref = bool(aaaamm_ref and aaaamm_item == aaaamm_ref)
+            if not eh_anterior and not (sem_mes_fixo and eh_mes_ref):
                 continue
 
             if consultadas >= 12 or self._pagina_com_erro_429():
@@ -507,6 +514,8 @@ class FGTSDigitalBot:
                     venc_str = str(ag.get("pagamentoAte") or "").strip()
                     dt_venc = self._parse_data_iso(venc_str)
                     vencido = bool((dt_venc and dt_venc < hoje_ref) or eh_anterior)
+                    if sem_mes_fixo and eh_mes_ref and not vencido:
+                        continue
 
                     guia_exist = ag.get("guiaExistente") or {}
                     num_guia = str(guia_exist.get("numero") or "").strip() if isinstance(guia_exist, dict) else ""
@@ -527,6 +536,8 @@ class FGTSDigitalBot:
                         "guia_existente": num_guia,
                     })
             else:
+                if sem_mes_fixo and eh_mes_ref:
+                    continue
                 valor_total = self._para_decimal(item.get("vlTotal"))
                 if valor_total > 0:
                     pendencias.append({
@@ -1418,6 +1429,64 @@ class FGTSDigitalBot:
         aviso = f"⚠ EM ABERTO/VENCIDO: {resumo}"
         resultado["detalhes"] = f"{det_atual} | {aviso}" if det_atual else aviso
 
+    def verificar_apenas_vencidos_empresa(self, cnpj: str, razao_social: str) -> Dict[str, Any]:
+        """
+        Consulta apenas se a empresa possui FGTS em aberto/vencido sem depender de competência informada.
+        """
+        cnpj_limpo = limpar_cnpj(cnpj)
+        cnpj_fmt = formatar_cnpj(cnpj_limpo)
+        resultado = {
+            "cnpj": cnpj_limpo,
+            "cnpj_formatado": cnpj_fmt,
+            "razao_social": razao_social,
+            "competencia": "VENCIDOS",
+            "status": "Sem Débitos Vencidos / Em Aberto",
+            "valor_guia": 0.0,
+            "fgts_esperado": 0.0,
+            "diferenca": 0.0,
+            "arquivo_guia": "",
+            "arquivo_relatorio": "",
+            "pendencias_vencidas": [],
+            "qtd_vencidos": 0,
+            "resumo_vencidos": "",
+            "data_hora": datetime.now().strftime("%d/%m/%Y %H:%M:%S"),
+            "detalhes": "Nenhum débito vencido ou de competência anterior em aberto encontrado.",
+        }
+        try:
+            if "emissao-guia-rapida" not in (self.page.url or ""):
+                self.page.goto(
+                    "https://fgtsdigital.sistema.gov.br/cobranca/#/gestao-guias/emissao-guia-rapida",
+                    wait_until="domcontentloaded",
+                )
+                self._aguardar_carregamento_estabilizar(timeout_ms=10000)
+
+            self._anexar_pendencias_vencidas(resultado, "", cnpj_fmt)
+            if self._pagina_com_erro_429():
+                resultado["status"] = "Erro - Rate Limit (429)"
+                resultado["detalhes"] = "Portal retornou HTTP 429 (Too Many Requests) ao consultar débitos."
+            elif resultado["qtd_vencidos"] > 0:
+                resultado["status"] = f"Com Débitos Vencidos ({resultado['qtd_vencidos']})"
+                resultado["valor_guia"] = sum(
+                    float(p.get("valor_total", 0.0) or 0.0) for p in resultado["pendencias_vencidas"]
+                )
+                resultado["detalhes"] = f"⚠ EM ABERTO/VENCIDO: {resultado['resumo_vencidos']}"
+            else:
+                resultado["status"] = "Sem Débitos Vencidos / Em Aberto"
+                resultado["detalhes"] = "Nenhum débito vencido ou de competência anterior em aberto encontrado."
+
+            self.page.goto("https://fgtsdigital.sistema.gov.br/portal/servicos", wait_until="domcontentloaded")
+            time.sleep(0.8)
+            return resultado
+        except Exception as e:
+            logger.error(f"{cnpj_fmt}: Erro ao verificar débitos vencidos: {e}")
+            resultado["status"] = "Erro - Rate Limit (429)" if self._pagina_com_erro_429() else "Erro Técnico"
+            resultado["detalhes"] = str(e)
+            try:
+                self.page.goto("https://fgtsdigital.sistema.gov.br/portal/servicos", wait_until="domcontentloaded")
+            except Exception:
+                pass
+            return resultado
+
     def emitir_guia_e_relatorios(
         self,
         cnpj: str,
@@ -1849,6 +1918,7 @@ class FGTSDigitalBot:
         callback_inicio: Optional[Callable[[int, int, Dict[str, Any]], None]] = None,
         evento_parar: Optional[threading.Event] = None,
         verificar_vencidos: bool = True,
+        apenas_vencidos: bool = False,
     ) -> List[Dict[str, Any]]:
         """
         Itera sobre a lista de empresas, alternando perfis e emitindo as guias (ou apenas conferindo valores).
@@ -1861,8 +1931,12 @@ class FGTSDigitalBot:
         total = len(empresas)
         max_tentativas_429 = max(1, int(getattr(settings, "FGTS_RATE_LIMIT_MAX_TENTATIVAS", 3)))
 
-        modo_txt = "CONFERÊNCIA DE VALORES" if apenas_conferir else "EMISSÃO EM LOTE"
-        logger.info(f"Iniciando [{modo_txt}] de {total} empresas para a competência {competencia}...")
+        modo_txt = (
+            "VERIFICAÇÃO DE DÉBITOS VENCIDOS"
+            if apenas_vencidos
+            else ("CONFERÊNCIA DE VALORES" if apenas_conferir else "EMISSÃO EM LOTE")
+        )
+        logger.info(f"Iniciando [{modo_txt}] de {total} empresas para a competência {competencia or 'TODAS (Vencidos)'}...")
 
         self._evento_parar = evento_parar
         try:
@@ -1886,7 +1960,8 @@ class FGTSDigitalBot:
 
                 # Pré-checagem na pasta de saída: se já existe PDF com o mesmo valor esperado, não gera outro nem acessa o portal
                 if (
-                    not apenas_conferir
+                    not apenas_vencidos
+                    and not apenas_conferir
                     and fgts_esperado > 0
                     and hasattr(self, "_montar_caminhos_empresa")
                     and hasattr(self, "_verificar_guia_existente_na_pasta")
@@ -1957,22 +2032,25 @@ class FGTSDigitalBot:
                         if hasattr(self, "_pagina_com_erro_429") and self._pagina_com_erro_429():
                             res["status"] = "Erro - Rate Limit (429)"
                     else:
-                        # Emite a guia e relatórios ou apenas confere valores
-                        kwargs_emissao = {
-                            "fgts_esperado": fgts_esperado,
-                            "bloquear_se_divergente": bloquear_se_divergente,
-                            "templates_nomes": templates_nomes,
-                            "apenas_conferir": apenas_conferir,
-                            "exigir_valor_esperado": exigir_valor_esperado,
-                        }
-                        if not verificar_vencidos:
-                            kwargs_emissao["verificar_vencidos"] = False
-                        res = self.emitir_guia_e_relatorios(
-                            cnpj,
-                            razao,
-                            comp_empresa,
-                            **kwargs_emissao,
-                        )
+                        if apenas_vencidos:
+                            res = self.verificar_apenas_vencidos_empresa(cnpj, razao)
+                        else:
+                            # Emite a guia e relatórios ou apenas confere valores
+                            kwargs_emissao = {
+                                "fgts_esperado": fgts_esperado,
+                                "bloquear_se_divergente": bloquear_se_divergente,
+                                "templates_nomes": templates_nomes,
+                                "apenas_conferir": apenas_conferir,
+                                "exigir_valor_esperado": exigir_valor_esperado,
+                            }
+                            if not verificar_vencidos:
+                                kwargs_emissao["verificar_vencidos"] = False
+                            res = self.emitir_guia_e_relatorios(
+                                cnpj,
+                                razao,
+                                comp_empresa,
+                                **kwargs_emissao,
+                            )
 
                     pagina_429 = hasattr(self, "_pagina_com_erro_429") and self._pagina_com_erro_429()
                     if res.get("status") == "Erro - Rate Limit (429)" or pagina_429:

@@ -39,24 +39,96 @@ def validar_cnpj(cnpj: str) -> bool:
     return True
 
 
+_MESES_MAP = {
+    "jan": 1, "janeiro": 1,
+    "fev": 2, "fevereiro": 2,
+    "mar": 3, "marco": 3,
+    "abr": 4, "abril": 4,
+    "mai": 5, "maio": 5,
+    "jun": 6, "junho": 6,
+    "jul": 7, "julho": 7,
+    "ago": 8, "agosto": 8,
+    "set": 9, "setembro": 9,
+    "out": 10, "outubro": 10,
+    "nov": 11, "novembro": 11,
+    "dez": 12, "dezembro": 12,
+}
+
+
+def _normalizar_ano(ano_raw: int) -> int:
+    return 2000 + ano_raw if ano_raw < 100 else ano_raw
+
+
 def normalizar_competencia(valor) -> Optional[str]:
     """
     Converte a competência digitada (ou lida da planilha) para "MM/AAAA".
-    Aceita MM/AAAA, M/AAAA, MM-AAAA, MM.AAAA e data do Excel lida como texto
-    ("AAAA-MM-DD" ou "AAAA-MM-DD hh:mm:ss"). Retorna None se for inválida.
-    Não existe mais competência implícita ("anterior"/"atual"): o usuário sempre
-    digita a competência (docs/decisoes/ADR-0007).
+    Aceita qualquer formato comum: MM/AAAA, M/AAAA, MM-AAAA, MM.AAAA, MM_AAAA, MM AAAA,
+    MM/AA, M/AA, MMAAAA, MAAAA, MMAA, AAAA/MM, AAAA-MM, AAAAMM, mês por extenso/abreviado
+    ("nov/2026", "novembro 2026", "março/26") e data do Excel ("AAAA-MM-DD").
+    Retorna None se for inválida.
     """
     texto = str(valor if valor is not None else "").strip()
-    m = re.fullmatch(r"(\d{1,2})[/.-](\d{4})", texto)
-    if m:
-        mes, ano = int(m.group(1)), int(m.group(2))
+    if not texto:
+        return None
+
+    mes: Optional[int] = None
+    ano: Optional[int] = None
+
+    # 1. Data ISO do Excel ("2026-09-01" ou "2026-09-01 00:00:00")
+    m_iso_data = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})(?:[ T]\d{2}:\d{2}:\d{2})?", texto)
+    if m_iso_data:
+        ano, mes = int(m_iso_data.group(1)), int(m_iso_data.group(2))
     else:
-        m = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})(?:[ T]\d{2}:\d{2}:\d{2})?", texto)
-        if not m:
-            return None
-        ano, mes = int(m.group(1)), int(m.group(2))
-    if not (1 <= mes <= 12 and 2000 <= ano <= 2100):
+        # 2. Mês por extenso ou abreviado (com ou sem acento, ex.: "nov/2026", "março 26")
+        texto_ascii = (
+            texto.lower()
+            .replace("ç", "c")
+            .replace("á", "a").replace("à", "a").replace("ã", "a").replace("â", "a")
+            .replace("é", "e").replace("ê", "e")
+            .replace("í", "i")
+            .replace("ó", "o").replace("ô", "o").replace("õ", "o")
+            .replace("ú", "u")
+        )
+        m_txt = re.fullmatch(r"([a-z]+)\s*(?:de)?\s*[/.\-_, ]*\s*(\d{2}|\d{4})", texto_ascii)
+        if not m_txt:
+            m_txt_inv = re.fullmatch(r"(\d{2}|\d{4})\s*[/.\-_, ]*\s*([a-z]+)", texto_ascii)
+            if m_txt_inv and m_txt_inv.group(2) in _MESES_MAP:
+                mes = _MESES_MAP[m_txt_inv.group(2)]
+                ano = _normalizar_ano(int(m_txt_inv.group(1)))
+        elif m_txt.group(1) in _MESES_MAP:
+            mes = _MESES_MAP[m_txt.group(1)]
+            ano = _normalizar_ano(int(m_txt.group(2)))
+
+        # 3. Ano 4 dígitos antes do mês com separador ("2026/11", "2026-11", "2026 11")
+        if mes is None:
+            m_ano_pri = re.fullmatch(r"(\d{4})\s*[/.\-_, ]\s*(\d{1,2})", texto)
+            if m_ano_pri:
+                ano, mes = int(m_ano_pri.group(1)), int(m_ano_pri.group(2))
+
+        # 4. Mês + separador + ano de 2 ou 4 dígitos ("11/2026", "9-2026", "11 26", "11,2026")
+        if mes is None:
+            m_br = re.fullmatch(r"(\d{1,2})\s*[/.\-_, ]\s*(\d{2}|\d{4})", texto)
+            if m_br:
+                mes = int(m_br.group(1))
+                ano = _normalizar_ano(int(m_br.group(2)))
+
+        # 5. Apenas dígitos ("112026", "92026", "202611", "1126", "926")
+        if mes is None and re.fullmatch(r"\d{3,6}", texto):
+            if len(texto) == 6:
+                ano_pref = int(texto[:4])
+                mes_suf = int(texto[4:])
+                if 2000 <= ano_pref <= 2100 and 1 <= mes_suf <= 12:
+                    ano, mes = ano_pref, mes_suf
+                else:
+                    mes, ano = int(texto[:2]), int(texto[2:])
+            elif len(texto) == 5:
+                mes, ano = int(texto[0]), int(texto[1:])
+            elif len(texto) == 4:
+                mes, ano = int(texto[:2]), _normalizar_ano(int(texto[2:]))
+            elif len(texto) == 3:
+                mes, ano = int(texto[0]), _normalizar_ano(int(texto[1:]))
+
+    if mes is None or ano is None or not (1 <= mes <= 12 and 2000 <= ano <= 2100):
         return None
     return f"{mes:02d}/{ano}"
 

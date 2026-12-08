@@ -262,7 +262,7 @@ def test_campo_de_competencia_abre_vazio_e_sem_opcoes_anterior_atual(_janela):
     assert not any(t.startswith(("Anterior", "Atual")) for t in textos)
 
 
-@pytest.mark.parametrize("digitado", ["", "anterior", "13/2026", "2026/09"])
+@pytest.mark.parametrize("digitado", ["", "anterior", "13/2026", "99/2026"])
 def test_nao_inicia_sem_competencia_valida(app, monkeypatch, digitado):
     monkeypatch.setattr(app_mod, "FGTSDigitalBot", fabrica_robo({}))
     app.comp_manual_var.set(digitado)
@@ -341,3 +341,31 @@ def test_campo_e_variavel_sincronizados(app):
     _soltar_tecla(campo, "6")  # sem foco: não depende da janela estar em primeiro plano
     app.update()
     assert app.comp_manual_var.get() == "10/2026"
+
+
+def test_modo_apenas_vencidos_inicia_sem_competencia(app, monkeypatch):
+    Robo = fabrica_robo({})
+    Robo.verificar_apenas_vencidos_empresa = lambda self, cnpj, razao: {
+        "cnpj": cnpj,
+        "cnpj_formatado": cnpj,
+        "razao_social": razao,
+        "competencia": "VENCIDOS",
+        "status": "Sem Débitos Vencidos / Em Aberto",
+        "valor_guia": 0.0,
+        "fgts_esperado": 0.0,
+        "diferenca": 0.0,
+        "arquivo_guia": "",
+        "arquivo_relatorio": "",
+        "pendencias_vencidas": [],
+        "qtd_vencidos": 0,
+        "resumo_vencidos": "",
+        "detalhes": "OK",
+    }
+    monkeypatch.setattr(app_mod, "FGTSDigitalBot", Robo)
+    app.apenas_vencidos_var.set(True)
+    app._alternar_modo_apenas_vencidos()
+    app.comp_manual_var.set("")  # campo vazio!
+    app._iniciar_execucao()
+    _rodar_ate_terminar(app)
+    assert app.mensagens[-1][0] == "info"
+    assert "Vencido" in app.mensagens[-1][1]

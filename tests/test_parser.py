@@ -40,15 +40,30 @@ def test_normalizar_competencia_formatos_aceitos():
     assert normalizar_competencia("9/2026") == "09/2026"
     assert normalizar_competencia(" 09-2026 ") == "09/2026"
     assert normalizar_competencia("09.2026") == "09/2026"
+    assert normalizar_competencia("09 2026") == "09/2026"
+    assert normalizar_competencia("09_2026") == "09/2026"
+    assert normalizar_competencia("09,2026") == "09/2026"
+    assert normalizar_competencia("092026") == "09/2026"
+    assert normalizar_competencia("92026") == "09/2026"
+    assert normalizar_competencia("09/26") == "09/2026"
+    assert normalizar_competencia("9/26") == "09/2026"
+    assert normalizar_competencia("0926") == "09/2026"
+    assert normalizar_competencia("2026/09") == "09/2026"
+    assert normalizar_competencia("2026-09") == "09/2026"
+    assert normalizar_competencia("202609") == "09/2026"
+    assert normalizar_competencia("setembro/2026") == "09/2026"
+    assert normalizar_competencia("set/2026") == "09/2026"
+    assert normalizar_competencia("março/26") == "03/2026"
+    assert normalizar_competencia("nov 2026") == "11/2026"
     # Célula de data do Excel lida como texto
     assert normalizar_competencia("2026-09-01 00:00:00") == "09/2026"
     assert normalizar_competencia("2026-12-01") == "12/2026"
 
 
 def test_normalizar_competencia_rejeita_invalidas():
-    # "anterior"/"atual" não são mais aceitos: a competência é sempre digitada
-    for invalida in ("", None, "anterior", "atual", "13/2026", "00/2026", "2026/09", "09/26",
-                     "setembro/2026", "09/1999", "09/2101", "nan"):
+    # "anterior"/"atual" não são aceitos como texto solto; fora de faixa também rejeita
+    for invalida in ("", None, "anterior", "atual", "13/2026", "00/2026",
+                     "09/1999", "09/2101", "nan", "abc"):
         assert normalizar_competencia(invalida) is None, invalida
 
 

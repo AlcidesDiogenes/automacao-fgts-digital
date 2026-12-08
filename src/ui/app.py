@@ -92,6 +92,7 @@ class FGTSDigitalApp(ctk.CTk):
         self.travar_divergencia_var = tk.BooleanVar(value=True)
         self.apenas_conferir_var = tk.BooleanVar(value=False)
         self.verificar_vencidos_var = tk.BooleanVar(value=True)
+        self.apenas_vencidos_var = tk.BooleanVar(value=False)
 
         self.is_running = False
         self.evento_parar = threading.Event()
@@ -448,8 +449,17 @@ class FGTSDigitalApp(ctk.CTk):
             )
 
     def _alternar_modo_conferencia(self):
-        """Alterna os textos de status e ação entre emissão e conferência de valores."""
-        if self.apenas_conferir_var.get():
+        """Alterna os textos de status e ação entre emissão, conferência e apenas vencidos."""
+        if self.apenas_vencidos_var.get():
+            self.apenas_vencidos_var.set(False)
+        if self.apenas_vencidos_var.get():
+            self.btn_iniciar.configure(
+                text="🔎 Verificar FGTS Vencido / Em Atraso",
+                fg_color=CORES["success"],
+                hover_color=CORES["success_hover"],
+                state="normal"
+            )
+        elif self.apenas_conferir_var.get():
             self.btn_iniciar.configure(
                 text="🔍 Iniciar Conferência de Valores",
                 fg_color=CORES["success"],
@@ -467,6 +477,26 @@ class FGTSDigitalApp(ctk.CTk):
             self.lbl_progresso.configure(
                 text="Pronto para processar. Clique em Iniciar Automação."
             )
+        self._atualizar_cards_kpi()
+
+    def _alternar_modo_apenas_vencidos(self):
+        """Ativa/desativa o modo dedicado para apenas verificar FGTS vencido/em atraso sem exigir competência."""
+        if self.apenas_vencidos_var.get():
+            self.apenas_conferir_var.set(False)
+            self.btn_iniciar.configure(
+                text="🔎 Verificar FGTS Vencido / Em Atraso",
+                fg_color=CORES["success"],
+                hover_color=CORES["success_hover"]
+            )
+            self.lbl_progresso.configure(
+                text="Modo Vencidos ativo: o robô verificará débitos em aberto/vencidos sem exigir competência (não emite guias)."
+            )
+            if hasattr(self, "lbl_comp_dica"):
+                self.lbl_comp_dica.configure(text="Opcional neste modo — verificação automática por data atual")
+        else:
+            if hasattr(self, "lbl_comp_dica"):
+                self.lbl_comp_dica.configure(text="Obrigatório — digite a competência (ex.: 11/2026, 112026, nov/26)")
+            self._alternar_modo_conferencia()
         self._atualizar_cards_kpi()
 
     # -------------------------------------------------------------------------
@@ -556,13 +586,13 @@ class FGTSDigitalApp(ctk.CTk):
         self.entry_comp_manual.bind("<Return>", lambda _e: self._ao_alterar_competencia())
         self.comp_manual_var.trace_add("write", lambda *_: self._mostrar_competencia_no_campo())
 
-        lbl_comp_dica = ctk.CTkLabel(
+        self.lbl_comp_dica = ctk.CTkLabel(
             comp_box,
-            text="Obrigatório — digite a competência que será conferida/emitida (xx/xxxx)",
+            text="Obrigatório — digite a competência (ex.: 11/2026, 112026, nov/26)",
             font=ctk.CTkFont(size=11),
             text_color="#94A3B8"
         )
-        lbl_comp_dica.pack(side="left", padx=(10, 0))
+        self.lbl_comp_dica.pack(side="left", padx=(10, 0))
 
         # Pasta onde salvar os arquivos emitidos
         lbl_out = ctk.CTkLabel(card_params, text="Salvar Arquivos em:", font=ctk.CTkFont(size=12))
@@ -614,12 +644,21 @@ class FGTSDigitalApp(ctk.CTk):
 
         self.sw_verificar_vencidos = ctk.CTkSwitch(
             switches_box,
-            text="Verificar FGTS em aberto / vencido de competências anteriores (Ativado por padrão)",
+            text="Verificar FGTS em aberto / vencido de competências anteriores",
             variable=self.verificar_vencidos_var,
             font=ctk.CTkFont(weight="bold"),
             command=self._salvar_parametros_silencioso
         )
         self.sw_verificar_vencidos.pack(anchor="w", pady=3)
+
+        self.sw_apenas_vencidos = ctk.CTkSwitch(
+            switches_box,
+            text="Apenas verificar FGTS vencido / em atraso (não exige competência)",
+            variable=self.apenas_vencidos_var,
+            font=ctk.CTkFont(weight="bold"),
+            command=self._alternar_modo_apenas_vencidos
+        )
+        self.sw_apenas_vencidos.pack(anchor="w", pady=3)
 
         # Card 2: Ação Central de Disparo e Progresso
         card_action = ctk.CTkFrame(
@@ -1736,7 +1775,10 @@ class FGTSDigitalApp(ctk.CTk):
         messagebox.showinfo("Fila Limpa", "A fila de empresas foi esvaziada com sucesso.")
 
     def _ao_alterar_competencia(self):
-        """Recarrega a fila e os cards com a nova competência selecionada."""
+        """Normaliza o texto digitado para MM/AAAA e recarrega a fila e os cards."""
+        comp_fmt = normalizar_competencia(self.comp_manual_var.get())
+        if comp_fmt and comp_fmt != self.comp_manual_var.get():
+            self.comp_manual_var.set(comp_fmt)
         self._carregar_e_exibir_empresas()
 
     def _abrir_planilha_no_excel(self):
@@ -1837,6 +1879,7 @@ class FGTSDigitalApp(ctk.CTk):
             "bloquear_se_divergente": self.travar_divergencia_var.get(),
             "exigir_valor_esperado": self.exigir_valor_esperado_var.get(),
             "verificar_vencidos": self.verificar_vencidos_var.get(),
+            "apenas_vencidos": self.apenas_vencidos_var.get(),
         }
 
     def _iniciar_execucao(self):
@@ -1845,13 +1888,16 @@ class FGTSDigitalApp(ctk.CTk):
             self.btn_iniciar.configure(text="Cancelando...", state="disabled")
             return
 
-        competencia = normalizar_competencia(self.comp_manual_var.get())
-        if not competencia:
+        apenas_vencidos = self.apenas_vencidos_var.get()
+        competencia = normalizar_competencia(self.comp_manual_var.get()) or ""
+        if not apenas_vencidos and not competencia:
             messagebox.showerror(
                 "Competência obrigatória",
                 "Digite a competência que será conferida/emitida no formato xx/xxxx (mês/ano)."
             )
             return
+        if competencia and competencia != self.comp_manual_var.get():
+            self.comp_manual_var.set(competencia)
 
         excel_path = Path(self.excel_path_var.get().strip())
         if not excel_path.exists():
@@ -1864,18 +1910,19 @@ class FGTSDigitalApp(ctk.CTk):
         except Exception as e:
             messagebox.showerror("Atenção", f"Não foi possível ler a planilha de empresas:\n{e}")
             return
-        divergentes = ExcelManager.competencias_divergentes(empresas, competencia)
-        if divergentes:
-            linhas = [f"• {e['cnpj_formatado']} — {e['competencia'] or '(vazia)'}" for e in divergentes[:10]]
-            if len(divergentes) > 10:
-                linhas.append(f"• ... e mais {len(divergentes) - 10}")
-            messagebox.showerror(
-                "Competência diferente na planilha",
-                f"A competência digitada é {competencia}, mas {len(divergentes)} empresa(s) da planilha "
-                f"estão com outra competência:\n\n" + "\n".join(linhas) +
-                "\n\nCorrija a planilha ou a competência digitada. O robô não foi iniciado."
-            )
-            return
+        if not apenas_vencidos:
+            divergentes = ExcelManager.competencias_divergentes(empresas, competencia)
+            if divergentes:
+                linhas = [f"• {e['cnpj_formatado']} — {e['competencia'] or '(vazia)'}" for e in divergentes[:10]]
+                if len(divergentes) > 10:
+                    linhas.append(f"• ... e mais {len(divergentes) - 10}")
+                messagebox.showerror(
+                    "Competência diferente na planilha",
+                    f"A competência digitada é {competencia}, mas {len(divergentes)} empresa(s) da planilha "
+                    f"estão com outra competência:\n\n" + "\n".join(linhas) +
+                    "\n\nCorrija a planilha ou a competência digitada. O robô não foi iniciado."
+                )
+                return
 
         config = self._coletar_config_execucao()
         self.is_running = True
@@ -1903,16 +1950,24 @@ class FGTSDigitalApp(ctk.CTk):
     def _executar_em_background(self, config: Dict[str, Any]):
         competencia = config["competencia"]
         apenas_conferir = config["apenas_conferir"]
+        apenas_vencidos = bool(config.get("apenas_vencidos", False))
         output_dir = config["output_dir"]
-        modo_rotulo = "Conferência de Valores" if apenas_conferir else "Emissão em Lote"
+        modo_rotulo = (
+            "Verificação de Débitos Vencidos"
+            if apenas_vencidos
+            else ("Conferência de Valores" if apenas_conferir else "Emissão em Lote")
+        )
+        comp_rotulo = competencia or "VENCIDOS"
 
-        logger.info(f"--- Iniciando Rodada FGTS Digital: {modo_rotulo} (Competência: {competencia}) ---")
-        self._na_ui(self.lbl_progresso.configure, text=f"Carregando lote para competência {competencia}...")
+        logger.info(f"--- Iniciando Rodada FGTS Digital: {modo_rotulo} (Competência: {comp_rotulo}) ---")
+        self._na_ui(self.lbl_progresso.configure, text=f"Carregando lote ({comp_rotulo})...")
 
         contadores = {"sucessos": 0, "pendentes": 0, "erros": 0, "iguais": 0, "divergencias": 0}
 
         def ao_iniciar_empresa(idx: int, total: int, emp: Dict[str, Any]):
-            if apenas_conferir:
+            if apenas_vencidos:
+                texto = f"[{idx}/{total}] Verificando débitos vencidos de {emp['cnpj_formatado']}..."
+            elif apenas_conferir:
                 texto = f"[{idx}/{total}] Conferindo {emp['cnpj_formatado']} | Iguais: {contadores['iguais']} | Divergências: {contadores['divergencias']}"
             else:
                 texto = f"[{idx}/{total}] Processando {emp['cnpj_formatado']} | Emitidas: {contadores['sucessos']} | Alertas: {contadores['erros']}"
@@ -1944,25 +1999,26 @@ class FGTSDigitalApp(ctk.CTk):
                 self._na_ui(messagebox.showerror, "Erro de Autenticação", "Não foi possível autenticar no portal com o certificado.")
                 return
 
-            resultados = bot.processar_lote(
-                empresas,
-                competencia,
-                callback_progresso=ao_concluir_empresa,
-                bloquear_se_divergente=config["bloquear_se_divergente"],
-                apenas_conferir=apenas_conferir,
-                exigir_valor_esperado=config["exigir_valor_esperado"],
-                templates_nomes=config["templates_nomes"],
-                callback_inicio=ao_iniciar_empresa,
-                evento_parar=self.evento_parar,
-                verificar_vencidos=config["verificar_vencidos"],
-            )
+            kwargs_lote = {
+                "callback_progresso": ao_concluir_empresa,
+                "bloquear_se_divergente": config["bloquear_se_divergente"],
+                "apenas_conferir": apenas_conferir,
+                "exigir_valor_esperado": config["exigir_valor_esperado"],
+                "templates_nomes": config["templates_nomes"],
+                "callback_inicio": ao_iniciar_empresa,
+                "evento_parar": self.evento_parar,
+                "verificar_vencidos": config["verificar_vencidos"],
+            }
+            if apenas_vencidos:
+                kwargs_lote["apenas_vencidos"] = True
+            resultados = bot.processar_lote(empresas, competencia, **kwargs_lote)
 
             vencidos_path = None
             total_vencidos = sum(int(r.get("qtd_vencidos", 0) or 0) for r in resultados)
             if resultados:
-                rel_path = ExcelManager.gerar_relatorio_execucao(resultados, output_dir, competencia)
+                rel_path = ExcelManager.gerar_relatorio_execucao(resultados, output_dir, comp_rotulo)
                 logger.info(f"Relatório de execução salvo em: {rel_path.name}")
-                vencidos_path = ExcelManager.gerar_relatorio_vencidos(resultados, output_dir, competencia)
+                vencidos_path = ExcelManager.gerar_relatorio_vencidos(resultados, output_dir, comp_rotulo)
                 if vencidos_path:
                     logger.warning(f"Planilha de FGTS em aberto/vencido salva em: {vencidos_path.name}")
 
@@ -1982,7 +2038,22 @@ class FGTSDigitalApp(ctk.CTk):
                     f"Consulte o relatório 'Relatorio_FGTS_Digital_*.xlsx' gerado na pasta de saída."
                 )
 
-            if apenas_conferir:
+            if apenas_vencidos:
+                empresas_com_atraso = sum(1 for r in resultados if int(r.get("qtd_vencidos", 0) or 0) > 0)
+                texto_final = (
+                    f"Verificação de Vencidos Concluída! Empresas: {len(resultados)}/{total} | "
+                    f"Com Atraso: {empresas_com_atraso} | Débitos Encontrados: {total_vencidos}"
+                )
+                titulo = "Verificação de FGTS Vencido Concluída"
+                msg_final = (
+                    f"Verificação de FGTS em aberto/vencido finalizada!\n\n"
+                    f"Empresas Verificadas: {len(resultados)} de {total}\n"
+                    f"Empresas com Débitos Vencidos/Em Aberto: {empresas_com_atraso}\n"
+                    f"Total de Competências em Atraso: {total_vencidos}\n\n"
+                    f"Nenhuma guia foi emitida.\n"
+                    f"O relatório da rodada foi salvo na pasta de saída."
+                )
+            elif apenas_conferir:
                 texto_final = f"Conferência Concluída! Total: {total} | Iguais: {c['iguais']} | Divergências: {c['divergencias']} | Pendentes/Sem Débito: {c['pendentes']}"
                 titulo = "Conferência Concluída"
                 msg_final = (
@@ -2022,7 +2093,14 @@ class FGTSDigitalApp(ctk.CTk):
         """Restaura o botão e o estado da tela ao fim da execução (thread principal)."""
         self.is_running = False
         self.evento_parar.clear()
-        if self.apenas_conferir_var.get():
+        if self.apenas_vencidos_var.get():
+            self.btn_iniciar.configure(
+                text="🔎 Verificar FGTS Vencido / Em Atraso",
+                fg_color=CORES["success"],
+                hover_color=CORES["success_hover"],
+                state="normal"
+            )
+        elif self.apenas_conferir_var.get():
             self.btn_iniciar.configure(
                 text="🔍 Iniciar Conferência de Valores",
                 fg_color=CORES["success"],

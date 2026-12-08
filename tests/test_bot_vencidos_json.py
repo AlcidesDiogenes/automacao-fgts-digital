@@ -121,6 +121,38 @@ def test_verificar_debitos_ignora_competencia_atual_mm_aaaa_e_valores_zerados(tm
     assert pendencias[0]["valor_total"] == 500.0
 
 
+def test_verificar_debitos_sem_competencia_referencia_usa_data_atual(tmp_path: Path):
+    bot = FGTSDigitalBot(_criar_page_mock(), tmp_path)
+    bot._cache_api_competencias = [
+        {"competencia": "12/2026", "status": "Aberta", "vlTotal": 1000.0},
+        {"competencia": "11/2026", "status": "Aberta", "vlTotal": 800.0},
+    ]
+    bot._cache_api_guia_v2 = {
+        "202612": {
+            "agrupamentos": [{
+                "tipo": "Mensal",
+                "pagamentoAte": "2026-12-20",
+                "totalGuia": 1000.0,
+                "totalizador": {"vlTotal": 1000.0, "vlJuros": 0, "vlMulta": 0, "vlEncargos": 0},
+            }]
+        },
+        "202611": {
+            "agrupamentos": [{
+                "tipo": "Mensal",
+                "pagamentoAte": "2026-12-05",
+                "totalGuia": 800.0,
+                "totalizador": {"vlTotal": 800.0, "vlJuros": 10.0, "vlMulta": 5.0, "vlEncargos": 0},
+            }]
+        },
+    }
+
+    # Em 08/12/2026 sem informar mês: 12/2026 vence 20/12 (não entra), 11/2026 venceu 05/12 (entra!)
+    pendencias = bot.verificar_debitos_em_aberto_vencidos("", hoje=date(2026, 12, 8))
+    assert len(pendencias) == 1
+    assert pendencias[0]["competencia"] == "11/2026"
+    assert pendencias[0]["situacao"] == "VENCIDO (Sem Guia Emitida)"
+
+
 def test_gerar_relatorio_vencidos_cria_planilha_apenas_quando_ha_pendencias(tmp_path: Path):
     assert ExcelManager.gerar_relatorio_vencidos([{"cnpj": "12345678000190", "pendencias_vencidas": []}], tmp_path, "11/2026") is None
 
