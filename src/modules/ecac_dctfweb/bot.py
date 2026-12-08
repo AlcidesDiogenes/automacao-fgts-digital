@@ -111,8 +111,8 @@ class DCTFWebBot:
 
         # 2. Abre/usa aba do e-CAC para entrar na DCTFWeb
         pg = self.ecac_page or self.page
-        if "cav.receita.fazenda.gov.br/ecac" not in (pg.url or "").lower():
-            pg.goto(sel.URL_ECAC_HOME, wait_until="domcontentloaded", timeout=30000)
+        if "cav.receita.fazenda.gov.br" not in (pg.url or "").lower():
+            pg.goto(sel.URL_ECAC_LOGIN, wait_until="domcontentloaded", timeout=30000)
             time.sleep(1.5)
 
         erro = self._verificar_erros_ecac(pg)
@@ -122,14 +122,28 @@ class DCTFWebBot:
 
         # Se redirecionou para login, clica automaticamente em 'Entrar com gov.br' e 'Seu certificado digital'
         if "autenticacao/login" in (pg.url or "").lower():
-            logger.info("Tela de login do e-CAC detectada. Clicando em 'Entrar com gov.br'...")
+            logger.info("Tela de login do e-CAC detectada. Aguardando scripts e clicando em 'Entrar com gov.br'...")
             try:
-                btn_gov = pg.locator(sel.BTN_ECAC_GOVBR).first
-                if btn_gov.is_visible(timeout=5000):
-                    btn_gov.click()
-                    time.sleep(2.0)
-            except Exception as exc:
-                logger.warning(f"Não foi possível clicar em 'Entrar com gov.br': {exc}")
+                pg.wait_for_load_state("networkidle", timeout=8000)
+            except Exception:
+                time.sleep(2.5)
+            for tentativa_gov in range(2):
+                try:
+                    btn_gov = pg.locator(sel.BTN_ECAC_GOVBR).first
+                    if btn_gov.is_visible(timeout=5000):
+                        btn_gov.scroll_into_view_if_needed()
+                        btn_gov.click()
+                        time.sleep(3.5)
+                except Exception as exc:
+                    logger.warning(f"Tentativa {tentativa_gov + 1} de clicar em 'Entrar com gov.br': {exc}")
+                if "autenticacao/login" not in (pg.url or "").lower():
+                    break
+                # Se um desafio visual do hCaptcha abriu (>100px), não clica de novo — aguarda humano
+                tem_desafio = pg.evaluate(
+                    "() => [...document.querySelectorAll('iframe')].some(f => (f.src||'').includes('hcaptcha') && f.getBoundingClientRect().height > 120)"
+                )
+                if tem_desafio:
+                    break
 
             clicou_cert = False
             logger.info("Aguardando Gov.br / resolução de captcha e seleção de certificado pelo usuário...")

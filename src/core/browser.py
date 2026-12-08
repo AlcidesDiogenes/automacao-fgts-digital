@@ -24,11 +24,13 @@ class BrowserManager:
         self,
         headless: bool = False,
         timeout_seconds: int = 60,
-        downloads_path: Optional[Path] = None
+        downloads_path: Optional[Path] = None,
+        initial_url: Optional[str] = None,
     ):
         self.headless = headless
         self.timeout = timeout_seconds * 1000  # Playwright usa milissegundos
         self.downloads_path = downloads_path
+        self.initial_url = initial_url
 
         self._playwright: Optional[Playwright] = None
         self._browser: Optional[Browser] = None
@@ -62,7 +64,10 @@ class BrowserManager:
             return None
 
         logger.info("Iniciando Google Chrome automaticamente na porta 9222...")
-        abrir_chrome_nativo_para_login()
+        if self.initial_url:
+            abrir_chrome_nativo_para_login(url=self.initial_url)
+        else:
+            abrir_chrome_nativo_para_login()
         import time
         for _ in range(12):
             time.sleep(1.0)

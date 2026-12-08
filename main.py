@@ -70,9 +70,14 @@ def executar_modo_cli(args):
         sys.exit(3)
 
     # 3. Execução do robô
+    initial_url = None
+    if getattr(args, "modulo", "fgts") == "inss":
+        from src.modules.ecac_dctfweb import selectors as sel_ecac
+        initial_url = sel_ecac.URL_ECAC_LOGIN
     browser_mgr = BrowserManager(
         headless=headless,
-        downloads_path=output_dir
+        downloads_path=output_dir,
+        initial_url=initial_url,
     )
 
     try:

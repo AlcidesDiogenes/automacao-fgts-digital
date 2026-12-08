@@ -62,6 +62,8 @@ class FGTSDigitalApp(ctk.CTk):
 
         # Variáveis de estado
         self.excel_path_var = tk.StringVar(value=str(settings.DEFAULT_EXCEL_PATH))
+        self.fgts_output_dir_var = tk.StringVar(value=str(settings.DEFAULT_OUTPUT_DIR))
+        self.inss_output_dir_var = tk.StringVar(value=str(settings.DEFAULT_OUTPUT_DIR / "INSS"))
         self.output_dir_var = tk.StringVar(value=str(settings.DEFAULT_OUTPUT_DIR))
         self.headless_var = tk.BooleanVar(value=settings.HEADLESS)
         
@@ -1448,6 +1450,7 @@ class FGTSDigitalApp(ctk.CTk):
 
             pastas = dados.get("pastas", {})
             if "output_dir" in pastas:
+                self.fgts_output_dir_var.set(str(pastas["output_dir"]))
                 self.output_dir_var.set(str(pastas["output_dir"]))
 
             emissao = dados.get("emissao", {})
@@ -1457,6 +1460,8 @@ class FGTSDigitalApp(ctk.CTk):
                 self.verificar_vencidos_var.set(bool(emissao["verificar_vencidos"]))
 
             inss_cfg = dados.get("inss", {})
+            if "output_dir" in inss_cfg:
+                self.inss_output_dir_var.set(str(inss_cfg["output_dir"]))
             if inss_cfg.get("modo_prazo") in ("dia_15", "ultimo_dia_util"):
                 self.inss_modo_prazo_var.set(inss_cfg["modo_prazo"])
             if "baixar_recibo" in inss_cfg:
@@ -1467,6 +1472,10 @@ class FGTSDigitalApp(ctk.CTk):
             logger.warning(f"Não foi possível carregar config/parametros.json: {e}")
 
     def _montar_dados_parametros(self) -> Dict[str, Any]:
+        if self.portal_modulo_var.get() == "inss":
+            self.inss_output_dir_var.set(self.output_dir_var.get().strip())
+        else:
+            self.fgts_output_dir_var.set(self.output_dir_var.get().strip())
         return {
             "regras_leitura_pdf": {
                 "fgts_mensal": self.param_fgts_mensal_var.get(),
@@ -1481,13 +1490,14 @@ class FGTSDigitalApp(ctk.CTk):
                 "relatorio_consignado": self.nome_rel_cons_var.get().strip()
             },
             "pastas": {
-                "output_dir": self.output_dir_var.get().strip()
+                "output_dir": self.fgts_output_dir_var.get().strip()
             },
             "emissao": {
                 "exigir_valor_esperado": self.exigir_valor_esperado_var.get(),
                 "verificar_vencidos": self.verificar_vencidos_var.get(),
             },
             "inss": {
+                "output_dir": self.inss_output_dir_var.get().strip(),
                 "modo_prazo": self.inss_modo_prazo_var.get(),
                 "baixar_recibo": self.inss_baixar_recibo_var.get(),
                 "sair_ao_final": self.inss_sair_ao_final_var.get(),
@@ -1986,6 +1996,14 @@ class FGTSDigitalApp(ctk.CTk):
     def _ao_selecionar_portal_ui(self, escolha: str):
         """Alterna entre FGTS Digital e INSS / DCTFWeb (e-CAC) no painel principal."""
         eh_inss = "INSS" in escolha
+        atual = self.portal_modulo_var.get()
+        if atual == "inss" and not eh_inss:
+            self.inss_output_dir_var.set(self.output_dir_var.get().strip())
+            self.output_dir_var.set(self.fgts_output_dir_var.get().strip())
+        elif atual != "inss" and eh_inss:
+            self.fgts_output_dir_var.set(self.output_dir_var.get().strip())
+            self.output_dir_var.set(self.inss_output_dir_var.get().strip())
+
         self.portal_modulo_var.set("inss" if eh_inss else "fgts")
         if hasattr(self, "lbl_comp_titulo"):
             self.lbl_comp_titulo.configure(text="Competência INSS:" if eh_inss else "Competência FGTS:")
@@ -2253,9 +2271,11 @@ class FGTSDigitalApp(ctk.CTk):
                 logger.warning("Nenhuma empresa válida encontrada na planilha.")
                 return
 
+            from src.modules.ecac_dctfweb import selectors as sel_ecac
             self.browser_manager = BrowserManager(
                 headless=config["headless"],
                 downloads_path=output_dir,
+                initial_url=sel_ecac.URL_ECAC_LOGIN,
             )
             page = self.browser_manager.iniciar()
             bot = DCTFWebBot(page=page, output_base_dir=output_dir)
