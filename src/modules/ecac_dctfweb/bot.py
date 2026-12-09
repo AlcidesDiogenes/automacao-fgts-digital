@@ -532,11 +532,15 @@ class DCTFWebBot:
             if doc_limpo:
                 linha_atual = self._encontrar_linha_por_documento(doc_limpo)
                 if (not linha_atual or not linha_atual.get("btn_visualizar_id")) and competencia:
-                    self._pesquisar_lote([doc_limpo], competencia)
-                    linha_atual = self._encontrar_linha_por_documento(doc_limpo)
-                if linha_atual and linha_atual.get("btn_visualizar_id"):
-                    alvo_vis = linha_atual["btn_visualizar_id"]
+                    for _ in range(2):
+                        self._pesquisar_lote([doc_limpo], competencia)
+                        linha_atual = self._encontrar_linha_por_documento(doc_limpo)
+                        if linha_atual and linha_atual.get("btn_visualizar_id"):
+                            break
+                        time.sleep(0.4)
+                alvo_vis = (linha_atual or {}).get("btn_visualizar_id", "")
             if not alvo_vis:
+                self._ultimo_cruzamento_itens = []
                 return False, ""
 
             with pg.expect_navigation(wait_until="domcontentloaded", timeout=25000):

@@ -88,9 +88,6 @@ class FGTSDigitalApp(ctk.CTk):
         self.inss_baixar_recibo_var = tk.BooleanVar(value=False)
         self.inss_sair_ao_final_var = tk.BooleanVar(value=False)
 
-        # Carrega parâmetros persistidos em config/parametros.json
-        self._carregar_parametros()
-
         # Competência: sempre digitada pelo usuário, sem valor padrão (ADR-0007)
         self.comp_manual_var = tk.StringVar()
 
@@ -103,6 +100,9 @@ class FGTSDigitalApp(ctk.CTk):
         self.apenas_conferir_var = tk.BooleanVar(value=False)
         self.verificar_vencidos_var = tk.BooleanVar(value=True)
         self.apenas_vencidos_var = tk.BooleanVar(value=False)
+
+        # Carrega parâmetros persistidos em config/parametros.json (após criar todas as vars)
+        self._carregar_parametros()
 
         self.is_running = False
         self.evento_parar = threading.Event()
@@ -1717,6 +1717,7 @@ class FGTSDigitalApp(ctk.CTk):
                 )
                 self.lbl_resumo_folha.configure(text=resumo, text_color="#22C55E")
                 self._sincronizar_modulo_por_empresas(empresas)
+                self._gravar_empresas_na_fila(empresas, mostrar_aviso=False, navegar_para_painel=False)
                 self._atualizar_cards_kpi()
                 return
 
@@ -1903,7 +1904,7 @@ class FGTSDigitalApp(ctk.CTk):
             return
         self.pdf_relatorio_path_var.set(arquivo)
         self._processar_pdf_folha()
-        if self.empresas_folha_pdf:
+        if self.empresas_folha_pdf and not any(e.get("origem_relatorio") == "tributos_federais" for e in self.empresas_folha_pdf):
             self._gravar_empresas_na_fila(self.empresas_folha_pdf, mostrar_aviso=False, navegar_para_painel=False)
 
     def _abrir_ultimo_relatorio(self):
